@@ -27,12 +27,14 @@ def get_latest_report_dir():
         return None
     return max(dirs, key=os.path.getmtime)
 
-def validate_shot(shot, timeout, uri_template):
+def validate_shot(shot, timeout, uri_template, validator_args=None):
     """Executes validation for a given shot."""
     uri = uri_template.format(shot=shot)
     print(f"--> Shot {shot} : Validation in progress...", end=" ", flush=True)
     
     command = ["imas_validator", "validate", uri, "--verbose"]
+    if validator_args:
+        command.extend(validator_args)
     
     try:
         # Command execution
@@ -71,19 +73,19 @@ def validate_shot(shot, timeout, uri_template):
         with open(CRASH_LOG, "a") as f_crash:
             f_crash.write(f"Shot {shot} : {str(e)}\n")
 
-def run_campaign(start_shot, end_shot, timeout, uri_template):
+def run_campaign(start_shot, end_shot, timeout, uri_template, validator_args=None):
     if not os.path.exists(COLLECTED_DIR):
         os.makedirs(COLLECTED_DIR)
 
     print(f"Validation campaign : {start_shot} to {end_shot}")
     
     for shot in range(start_shot, end_shot + 1):
-        validate_shot(shot, timeout, uri_template)
+        validate_shot(shot, timeout, uri_template, validator_args)
 
     print("\nCampaign finished.")
     print(f"Files collected in : {COLLECTED_DIR}")
 
-def retry_crashed_shots(timeout, uri_template):
+def retry_crashed_shots(timeout, uri_template, validator_args=None):
     if not os.path.exists(CRASH_LOG):
         print(f"File {CRASH_LOG} not found.")
         return
@@ -117,7 +119,7 @@ def retry_crashed_shots(timeout, uri_template):
         f.writelines(clean_lines)
 
     for shot in sorted(shots_to_retry):
-        validate_shot(shot, timeout, uri_template)
+        validate_shot(shot, timeout, uri_template, validator_args)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="IMAS validation executor")
@@ -128,7 +130,12 @@ if __name__ == "__main__":
     
     default_uri = os.environ.get("IMAS_URI_TEMPLATE") or DEFAULT_URI_TEMPLATE
     parser.add_argument("--uri-template", default=default_uri, help="URI template for IMAS (contains {shot})")
+    parser.add_argument("validator_args", nargs=argparse.REMAINDER, help="Additional arguments to pass to imas_validator (use -- before arguments)")
     args = parser.parse_args()
+
+    # Clean up validator_args to remove the leading '--' if present
+    if args.validator_args and args.validator_args[0] == '--':
+        args.validator_args = args.validator_args[1:]
 
     # --- Arguments validation ---
     if not args.uri_template:
@@ -138,8 +145,8 @@ if __name__ == "__main__":
         parser.error("The URI template must contain the placeholder '{shot}'.")
 
     if args.retry_crashed:
-        retry_crashed_shots(args.timeout, args.uri_template)
+        retry_crashed_shots(args.timeout, args.uri_template, args.validator_args)
     else:
         if args.start_shot <= 0 or args.end_shot <= 0:
             parser.error("--start-shot and --end-shot are required (or must be configured in script).")
-        run_campaign(args.start_shot, args.end_shot, args.timeout, args.uri_template)
+        run_campaign(args.start_shot, args.end_shot, args.timeout, args.uri_template, args.validator_args)

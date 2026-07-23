@@ -24,16 +24,19 @@ or you can alternatively install imas-validator from sources (see https://imas-p
 
 - **Run a validation campaign for a range of shots:**
   ```bash
-  python imas_validator_executer.py --start-shot <START_SHOT_NUMBER> --end-shot <END_SHOT_NUMBER> --uri-template "<URI_TEMPLATE>"
+  python imas_validator_executer.py --start-shot <START_SHOT_NUMBER> --end-shot <END_SHOT_NUMBER> --uri-template "<URI_TEMPLATE>" -- [EXTRA_VALIDATOR_ARGS]
   ```
   *   `<START_SHOT_NUMBER>`: (Optional) The first shot number in the campaign. Defaults to `57269`.
   *   `<END_SHOT_NUMBER>`: (Optional) The last shot number in the campaign. Defaults to `58693`.
   *   `--timeout` or `-t`: (Optional) The maximum time (in seconds) to wait for each validation script to complete before considering it crashed. Defaults to `1000` seconds.
-   *   Alternatively, you can set the `IMAS_URI_TEMPLATE` environment variable or set this variable in the script file.
+  *   `-- [EXTRA_VALIDATOR_ARGS]`: (Optional) Additional arguments to be passed directly to the `imas_validator` command. Note: use `--` to separate these arguments from the script's own options.
 
-  **Example:** To validate shots from 57270 to 57275:
+  Alternatively, you can set the `IMAS_URI_TEMPLATE` environment variable or set this variable in the script file.
+
+  **Example with extra validator options:**
+  To validate shots from 57270 to 57275 while passing custom rules folders and rulesets to `imas_validator`:
   ```bash
-  python imas_validator_executer.py --start-shot 57270 --end-shot 57275 --uri-template "imas:hdf5?path=/Imas_public/public/imasdb/west/3/{shot}/0"
+  python imas_validator_executer.py --start-shot 57270 --end-shot 57275 --uri-template "imas:hdf5?path=/Imas_public/public/imasdb/west/3/{shot}/0" -- --extra-rule-dirs path/to/my_rule_folder --ruleset my_ruleset
   ```
 
   **Example with timeout:** To validate shots from 57270 to 57275 with a 5-minute timeout for each:
@@ -44,7 +47,7 @@ or you can alternatively install imas-validator from sources (see https://imas-p
 - **Retry crashed validations:**
   If previous runs resulted in crashes (recorded in `crashed_validation.txt`), you can retry only those specific shots:
   ```bash
-  python imas_validator_executer.py --retry-crashed --uri-template "imas:hdf5?path=/Imas_public/public/imasdb/west/3/{shot}/0"
+  python imas_validator_executer.py --retry-crashed --uri-template "imas:hdf5?path=/Imas_public/public/imasdb/west/3/{shot}/0" -- [EXTRA_VALIDATOR_ARGS]
   ```
 
 **Output:**
