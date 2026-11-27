@@ -1,9 +1,52 @@
 import os
 import re
+import ast
 import json
 import csv
 import argparse
 from collections import defaultdict
+
+# Section labels imas_validator prints under each 'RULE:' line, one per line:
+# its validationReportGenerator writes MESSAGE, TRACEBACK, NODES COUNT, NODES.
+SECTION_RE = re.compile(r"^\s*(MESSAGE|TRACEBACK|NODES COUNT|NODES):[ \t]*(.*)$")
+
+def rule_sections(rule_block):
+    """Splits a rule block into its sections, each running to the next label.
+
+    Anchoring on the labels is what keeps the sections apart: the MESSAGE capture used
+    to stop only at 'NODES COUNT:' or 'NODES:', so the TRACEBACK line printed in
+    between always ended up at the end of the message.
+    """
+    sections = {}
+    current = None
+    for line in rule_block.splitlines():
+        match = SECTION_RE.match(line)
+        if match:
+            current = match.group(1)
+            sections[current] = [match.group(2)]
+        elif current is not None:
+            sections[current].append(line.strip())
+    return {name: "\n".join(lines).strip() for name, lines in sections.items()}
+
+def parse_node_list(nodes_text, rule_name, file_path):
+    """Reads the NODES section as the Python list of IMAS paths it is written as.
+
+    Entries are empty strings when a rule flags no specific node, in which case
+    imas_validator prints 'NODES COUNT: 0' next to a list of thousands of empty
+    strings; splitting the text on commas instead kept those empty entries and cut
+    paths carrying a comma in two.
+    """
+    try:
+        nodes = ast.literal_eval(nodes_text)
+    except (ValueError, SyntaxError):
+        print(f"Warning: unparsable NODES list for {rule_name} in {file_path}")
+        return []
+
+    if not isinstance(nodes, list):
+        print(f"Warning: NODES list is not a list for {rule_name} in {file_path}")
+        return []
+
+    return [node for node in nodes if node]
 
 def parse_validation_file(file_path):
     with open(file_path, 'r', encoding='utf-8') as f:
@@ -34,20 +77,13 @@ def parse_validation_file(file_path):
             rule_name_match = re.search(r'^([^\n]+)', r_block)
             rule_name = rule_name_match.group(1).strip() if rule_name_match else ""
 
-            # Gère correctement les messages multi-lignes en s'arrêtant avant la section suivante.
-            message_match = re.search(r'MESSAGE:\s*(.*?)(?=\n\s*NODES COUNT:|\n\s*NODES:|$)', r_block, re.DOTALL)
-            message = message_match.group(1).strip() if message_match else ""
+            sections = rule_sections(r_block)
+            message = sections.get('MESSAGE', "")
 
-            nodes_count_match = re.search(r'NODES COUNT:\s*(\d+)', r_block)
-            nodes_count = nodes_count_match.group(1).strip() if nodes_count_match else "0"
-            
-            nodes_match = re.search(r'NODES:\s*\[(.*)\]', r_block, re.DOTALL)
-            nodes = []
-            if nodes_match:
-                nodes_str = nodes_match.group(1).strip()
-                if nodes_str:
-                    # Filtre les chaînes vides (ex: virgule en fin de liste)
-                    nodes = [n.strip().replace("'", "") for n in nodes_str.split(',') if n.strip()]
+            nodes_count_match = re.match(r'\d+', sections.get('NODES COUNT', ""))
+            nodes_count = int(nodes_count_match.group(0)) if nodes_count_match else 0
+
+            nodes = parse_node_list(sections.get('NODES', ""), rule_name, file_path)
 
             results.append({
                 'ids': ids_name,
