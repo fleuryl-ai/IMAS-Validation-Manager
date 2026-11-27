@@ -123,6 +123,8 @@ class UltraCleanValidationExplorer(App):
         self.load_report()
 
 if __name__ == "__main__":
-    path = sys.argv[1] if len(sys.argv) > 1 else "myreport.json"
+    # Same default as imas_global_validator.py's output, so the viewer opens the
+    # report the aggregator just wrote.
+    path = sys.argv[1] if len(sys.argv) > 1 else "global_report.json"
     FinalApp = UltraCleanValidationExplorer(path)
     FinalApp.run()

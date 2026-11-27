@@ -4,6 +4,10 @@ import sys
 import pandas as pd
 from pathlib import Path
 
+# imas_global_validator.py writes '<directory>/global_report.json' by default, so
+# running this script without an argument picks up that report.
+DEFAULT_INPUT_FILE = "global_report.json"
+
 def parse_category_string(cat_str):
     """Extrait le nom du système et l'occurrence d'une chaîne type 'camera_ir (occ 0)'."""
     cat_str = str(cat_str).strip()
@@ -13,15 +17,15 @@ def parse_category_string(cat_str):
     return cat_str.lower(), 0
 
 def generate_markdown_synthesis(json_path):
-    input_path = Path(json_path)
-    if not input_path.exists():
-        return f"Error: File {json_path} not found."
+    """Builds the Markdown synthesis of an aggregated JSON report.
 
-    try:
-        with open(input_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except Exception as e:
-        return f"Error parsing JSON: {e}"
+    A missing or unreadable report raises instead of returning a status string: the
+    caller writes whatever comes back straight into the .md deliverable, so an error
+    used to end up as the report body, under a 'Report saved' message.
+    """
+    input_path = Path(json_path)
+    with open(input_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
 
     # Configuration des catégories de rapport
     categories_config = {
@@ -73,7 +77,8 @@ def generate_markdown_synthesis(json_path):
                 })
 
     if not rows:
-        return f"No validation errors found in {json_path}."
+        return ("# IDS Validation Rules Summary\n\n"
+                f"No unsatisfied validation rule found in {input_path.name}.\n")
 
     processed_df = pd.DataFrame(rows)
     
@@ -147,18 +152,31 @@ def generate_markdown_synthesis(json_path):
                     
     return md
 
-if __name__ == "__main__":
-    # Utilise le fichier passé en argument ou le fichier par défaut de votre export_report.py
-    input_file = sys.argv[1] if len(sys.argv) > 1 else "my_global_report_v3.json"
-    
-    # Si l'entrée est le JSON brut (v3), on adapte le nom de sortie
-    input_path = Path(input_file)
-    output_file = input_path.with_name(f"synthesis_{input_path.stem}.md")
-    
-    print(f"Processing JSON: {input_file}...")
-    markdown_output = generate_markdown_synthesis(input_file)
-    
-    with open(output_file, "w", encoding="utf-8") as f:
+def main(argv=None):
+    """Writes synthesis_<input>.md next to the input report and returns the exit code."""
+    argv = sys.argv[1:] if argv is None else list(argv)
+    input_path = Path(argv[0] if argv else DEFAULT_INPUT_FILE)
+    output_path = input_path.with_name(f"synthesis_{input_path.stem}.md")
+
+    print(f"Processing JSON: {input_path}...")
+    try:
+        markdown_output = generate_markdown_synthesis(input_path)
+    except FileNotFoundError:
+        print(f"Error: no report at {input_path}. Run imas_global_validator.py first, "
+              f"whose default output is {DEFAULT_INPUT_FILE}.", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"Error: cannot read {input_path}: {exc}", file=sys.stderr)
+        return 1
+    except json.JSONDecodeError as exc:
+        print(f"Error: {input_path} is not valid JSON: {exc}", file=sys.stderr)
+        return 1
+
+    with open(output_path, "w", encoding="utf-8") as f:
         f.write(markdown_output)
-        
-    print(f"✅ Report saved to: {output_file}")
+
+    print(f"✅ Report saved to: {output_path}")
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())
