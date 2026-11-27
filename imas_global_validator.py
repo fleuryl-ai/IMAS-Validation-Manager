@@ -73,43 +73,77 @@ def save_csv(data, output_base):
         for ids_key, rules in data.items():
             ids_name, occ = ids_key.split(" (occ ")
             occ = occ.replace(")", "")
-            for (rule, msg), shots in rules.items():
-                for s in shots:
-                    writer.writerow([ids_name, occ, rule, msg, s['shot'], s['nodes_count'], "|".join(s['nodes'])])
+            for entry in rules.values():
+                for violation in entry['violations']:
+                    writer.writerow([ids_name, occ, entry['rule'], violation['message'],
+                                     violation['shot'], violation['nodes_count'],
+                                     "|".join(violation['nodes'])])
     print(f"CSV generated : {path}")
 
+def json_ready(aggregated):
+    """Projects the aggregation onto the view written to the JSON report.
+
+    The accumulation bookkeeping (the 'violations' list and the de-duplication set
+    behind each shot) is left out on purpose.
+    """
+    ready = {}
+    for ids_key, rules in aggregated.items():
+        ready[ids_key] = []
+        for entry in rules.values():
+            ready[ids_key].append({
+                'rule': entry['rule'],
+                'messages': entry['messages'],
+                'impacted_shots': [{'shot': shot['shot'],
+                                    'nodes_count': shot['nodes_count'],
+                                    'nodes': shot['nodes']}
+                                   for shot in entry['shots'].values()]
+            })
+    return ready
+
 def process_directory(directory, output_base):
-    # Structure for aggregation : data[ids_key][(rule, msg)] = list of shots
-    aggregated = defaultdict(lambda: defaultdict(list))
-    
+    # data[ids_key][rule] = {'rule', 'messages', 'violations', 'shots': {shot: {...}}}
+    #
+    # A rule stays one entry however many messages it produced: imas_validator prints
+    # one message per failed sub-check (validate_cocos11_equilibrium reports q, psi,
+    # average j_tor, ... separately), so keying the aggregation on (rule, message)
+    # split one rule over several entries, each counting only the shots where that
+    # sub-check fired.
+    aggregated = defaultdict(dict)
+
     files = [f for f in os.listdir(directory) if f.endswith('.txt') and "global_report" not in f]
-    
+
     for filename in files:
         shot_id, violations = parse_validation_file(os.path.join(directory, filename))
         for v in violations:
             ids_key = f"{v['ids']} (occ {v['occurrence']})"
-            rule_key = (v['rule'], v['message'])
-            aggregated[ids_key][rule_key].append({
-                'shot': shot_id,
-                'nodes_count': v['nodes_count'],
-                'nodes': v['nodes']
-            })
+            entry = aggregated[ids_key].get(v['rule'])
+            if entry is None:
+                entry = {'rule': v['rule'], 'messages': [], 'violations': [], 'shots': {}}
+                aggregated[ids_key][v['rule']] = entry
+
+            if v['message'] not in entry['messages']:
+                entry['messages'].append(v['message'])
+            entry['violations'].append({**v, 'shot': shot_id})
+
+            shot = entry['shots'].get(shot_id)
+            if shot is None:
+                shot = {'shot': shot_id, 'nodes_count': 0, 'nodes': [], 'seen': set()}
+                entry['shots'][shot_id] = shot
+
+            # One entry per shot: nodes_count stays the sum of the counts the validator
+            # printed for this shot's violations of the rule, while 'nodes' is the union
+            # of the flagged paths since several sub-checks often flag the same node.
+            # The per-message detail is kept as one CSV row per violation.
+            shot['nodes_count'] += v['nodes_count']
+            for node in v['nodes']:
+                if node not in shot['seen']:
+                    shot['seen'].add(node)
+                    shot['nodes'].append(node)
 
     # Export CSV
     save_csv(aggregated, output_base)
 
-    # Conversion to simple dictionary for JSON (dict keys cannot be tuples)
-    json_ready = {}
-    for ids_key, rules in aggregated.items():
-        json_ready[ids_key] = []
-        for (rule, msg), shots in rules.items():
-            json_ready[ids_key].append({
-                'rule': rule,
-                'message': msg,
-                'impacted_shots': shots
-            })
-    
-    save_json(json_ready, output_base)
+    save_json(json_ready(aggregated), output_base)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Aggregates IMAS validation reports.")

@@ -84,6 +84,14 @@ class UltraCleanValidationExplorer(App):
             for i, item in enumerate(data):
                 label = f"[magenta]index [{i}][/]"
                 is_shot = False
+
+                # A scalar list item (e.g. one entry of a rule's 'messages') carries
+                # all its content itself, so it is a leaf: expanding it would show an
+                # empty "index [n]" node.
+                if not isinstance(item, (dict, list)):
+                    parent_node.add_leaf(f"{label} [green]{item}[/]")
+                    continue
+
                 if isinstance(item, dict):
                     if "shot" in item:
                         label = f"Shot [bold yellow]{item['shot']}[/]"
