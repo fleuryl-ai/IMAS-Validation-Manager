@@ -30,6 +30,7 @@ FRESHNESS_MARGIN_SECONDS = 2.0
 
 # crashed_validation.txt is read by --retry-crashed and eyeballed by hand, so one
 # line per shot stays readable even when the validator dumps a whole traceback.
+# The budget applies to each stream separately.
 CRASH_DETAIL_LIMIT = 500
 
 TESTED_URI_RE = re.compile(r"^Tested URI :[ \t]*(\S.*?)\s*$", re.MULTILINE)
@@ -102,8 +103,14 @@ def record_crash(shot, reason):
         f_crash.write(f"Shot {shot} : {reason}\n")
 
 def crash_detail(process):
-    detail = (process.stderr or process.stdout or "").strip().replace("\n", " ")
-    return detail[:CRASH_DETAIL_LIMIT] + " ..." if len(detail) > CRASH_DETAIL_LIMIT else detail
+    # imas_validator reports the real reason on stdout (its rich logger) and the
+    # traceback on stderr, and either stream can start with an uninformative
+    # banner, so both are kept, truncated from the end.
+    def tail(stream):
+        text = (stream or "").strip().replace("\n", " ")
+        return text[-CRASH_DETAIL_LIMIT:] if len(text) > CRASH_DETAIL_LIMIT else text
+
+    return " | ".join(part for part in (tail(process.stdout), tail(process.stderr)) if part)
 
 def validate_shot(shot, timeout, uri_template, validator_args=None):
     """Executes validation for a given shot.

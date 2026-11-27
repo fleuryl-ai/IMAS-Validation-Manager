@@ -19,8 +19,10 @@ uri = sys.argv[sys.argv.index("validate") + 1]
 shot = uri.rsplit("/", 2)[-2]
 
 if shot in os.environ.get("FAKE_CRASH_SHOTS", "").split(","):
-    sys.stderr.write("fatal: cannot open data entry\\n")
-    raise SystemExit(2)
+    # Mirrors the real tool: the reason goes to stdout, the banner to stderr.
+    sys.stdout.write("ERROR HDF5 master file not found: %s/master.h5\\n" % uri)
+    sys.stderr.write("INFO Parsing data dictionary version 4.1.1\\n")
+    raise SystemExit(1)
 
 if shot in os.environ.get("FAKE_HANG_SHOTS", "").split(","):
     time.sleep(30)
@@ -61,6 +63,7 @@ def test_failing_shot_does_not_borrow_previous_shot_report(workspace, monkeypatc
 
     assert collected(workspace) == ["100.txt"]
     assert "Shot 101 : No report produced for this shot" in crash_log(workspace)
+    assert "HDF5 master file not found" in crash_log(workspace)
 
 
 def test_each_shot_gets_its_own_report(workspace):
@@ -132,14 +135,30 @@ def test_old_campaign_folders_do_not_hide_the_new_report(workspace):
     assert collected(workspace) == ["230.txt", "231.txt"]
 
 
-def test_crash_detail_is_capped_and_stays_on_one_line():
-    process = types.SimpleNamespace(returncode=2, stderr="line\n" * 400, stdout="")
+def test_crash_detail_keeps_the_end_of_both_streams():
+    process = types.SimpleNamespace(returncode=1, stderr="E" * 900, stdout="S" * 900)
     detail = ex.crash_detail(process)
 
-    assert detail.startswith("line line")
-    assert detail.endswith(" ...")
-    assert len(detail) == ex.CRASH_DETAIL_LIMIT + 4
+    assert detail.startswith("S" * ex.CRASH_DETAIL_LIMIT)
+    assert detail.endswith("E" * ex.CRASH_DETAIL_LIMIT)
+    assert len(detail) == 2 * ex.CRASH_DETAIL_LIMIT + len(" | ")
     assert "\n" not in detail
+
+
+def test_crash_detail_keeps_the_stdout_reason_when_stderr_holds_only_a_banner():
+    # Measured on WEST shot 54923 (entry absent): the al_begin_dataentry_action
+    # error lands on stdout while stderr only carries the data dictionary banner.
+    process = types.SimpleNamespace(
+        returncode=1,
+        stdout="18:15:38 ERROR b'al_begin_dataentry_action: [ALBackendException = "
+               "HDF5 master file not found: /imasdb/west/3/54923/0/master.h5]' "
+               "Error status=-3 @validate.py:40",
+        stderr="18:15:38 INFO     Parsing data dictionary version 4.1.1 @dd_zip.py:89",
+    )
+    detail = ex.crash_detail(process)
+
+    assert "HDF5 master file not found" in detail
+    assert "Parsing data dictionary" in detail
 
 
 def test_report_matches_on_uri_tail_when_uri_is_normalized(tmp_path):
