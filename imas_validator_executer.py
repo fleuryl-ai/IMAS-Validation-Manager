@@ -4,6 +4,8 @@ import shutil
 import time
 import argparse
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 # --- CONFIGURATION ---
 START_SHOT = -1
@@ -18,6 +20,12 @@ COLLECTED_DIR = "collected_txt_reports"
 CRASH_LOG = "crashed_validation.txt"
 
 TIMEOUT_SECONDS = 1000
+
+# Validations run at the same time. Each one is a separate imas_validator process
+# holding its IDS in memory, so this multiplies the memory a campaign needs: WEST
+# 65782 alone peaked at 15.7 GB and was killed by the cgroup, so a campaign that
+# includes such a shot is better left at one job.
+DEFAULT_JOBS = 1
 
 # Kept as a constant so the validator binary can be pointed at a venv/module path,
 # and so tests can substitute a fake validator.
@@ -98,9 +106,40 @@ def find_report_for_shot(shot, requested_uri, started_at):
 
     return max(candidates)[1] if candidates else None
 
-def record_crash(shot, reason):
-    with open(CRASH_LOG, "a") as f_crash:
-        f_crash.write(f"Shot {shot} : {reason}\n")
+class CampaignLog:
+    """One stdout line per shot, one crash line per failure, safe across workers.
+
+    With several workers, 'in progress' cannot share a line with the result of another
+    shot, so it is terminated and each result names its shot again. With one worker the
+    result still follows 'in progress' on the same line.
+    """
+
+    def __init__(self, parallel=False):
+        self.parallel = parallel
+        self._lock = threading.Lock()
+
+    def started(self, shot):
+        with self._lock:
+            print(f"--> Shot {shot} : Validation in progress...",
+                  end="\n" if self.parallel else " ", flush=True)
+
+    def finished(self, shot, ok):
+        status = f"OK (centralized in {COLLECTED_DIR})" if ok else "CRASH !"
+        with self._lock:
+            if self.parallel:
+                print(f"--> Shot {shot} : {status}", flush=True)
+            else:
+                print(status, flush=True)
+
+    def crash(self, shot, reason):
+        # --retry-crashed parses this file, so a line must never be split by another
+        # worker's line.
+        with self._lock:
+            with open(CRASH_LOG, "a") as f_crash:
+                f_crash.write(f"Shot {shot} : {reason}\n")
+
+
+DEFAULT_LOG = CampaignLog()
 
 def crash_detail(process):
     # imas_validator reports the real reason on stdout (its rich logger) and the
@@ -112,13 +151,14 @@ def crash_detail(process):
 
     return " | ".join(part for part in (tail(process.stdout), tail(process.stderr)) if part)
 
-def validate_shot(shot, timeout, uri_template, validator_args=None):
+def validate_shot(shot, timeout, uri_template, validator_args=None, log=None):
     """Executes validation for a given shot.
 
     Returns True only when a fresh report attributable to that shot was collected.
     """
+    log = log or DEFAULT_LOG
     uri = uri_template.format(shot=shot)
-    print(f"--> Shot {shot} : Validation in progress...", end=" ", flush=True)
+    log.started(shot)
 
     command = VALIDATOR_COMMAND + ["validate", uri, "--verbose"]
     if validator_args:
@@ -130,41 +170,68 @@ def validate_shot(shot, timeout, uri_template, validator_args=None):
         # We ignore stdout because the tool already writes its files to validate_reports
         process = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        print("CRASH !")
-        record_crash(shot, f"Timeout after {timeout}s")
+        log.finished(shot, ok=False)
+        log.crash(shot, f"Timeout after {timeout}s")
         return False
     except OSError as exc:
-        print("CRASH !")
-        record_crash(shot, f"Could not run {command[0]} - {exc}")
+        log.finished(shot, ok=False)
+        log.crash(shot, f"Could not run {command[0]} - {exc}")
         return False
 
     # A non-zero exit code normally means "violations found", so a run is judged on
     # the report it produced, not on the exit code.
     source_txt = find_report_for_shot(shot, uri, started_at)
     if source_txt is None:
-        print("CRASH !")
-        record_crash(shot, f"No report produced for this shot - exit code {process.returncode} - {crash_detail(process)}")
+        log.finished(shot, ok=False)
+        log.crash(shot, f"No report produced for this shot - exit code {process.returncode} - {crash_detail(process)}")
         return False
 
     dest_txt = os.path.join(COLLECTED_DIR, f"{shot}.txt")
     try:
         shutil.copy2(source_txt, dest_txt)
     except OSError as exc:
-        print("CRASH !")
-        record_crash(shot, f"Could not copy {source_txt} - {exc}")
+        log.finished(shot, ok=False)
+        log.crash(shot, f"Could not copy {source_txt} - {exc}")
         return False
 
-    print(f"OK (centralized in {COLLECTED_DIR})")
+    log.finished(shot, ok=True)
     return True
 
-def run_campaign(start_shot, end_shot, timeout, uri_template, validator_args=None):
-    if not os.path.exists(COLLECTED_DIR):
-        os.makedirs(COLLECTED_DIR)
+def prepare_workspace():
+    os.makedirs(COLLECTED_DIR, exist_ok=True)
+    # imas_validator creates this root with mkdir(exist_ok=False) behind an is_dir()
+    # test, so two runs starting together can both try to create it; creating it here
+    # closes that window.
+    os.makedirs(VALIDATE_REPORTS_ROOT, exist_ok=True)
 
-    print(f"Validation campaign : {start_shot} to {end_shot}")
+def run_shots(shots, timeout, uri_template, validator_args=None, jobs=DEFAULT_JOBS):
+    """Validates each shot and returns those that produced no report, in shot order.
 
-    crashed = [shot for shot in range(start_shot, end_shot + 1)
-               if not validate_shot(shot, timeout, uri_template, validator_args)]
+    Workers are threads because each one only waits on its own child process, so the
+    GIL is not the limit. The report of a shot is still found by content, which is what
+    keeps concurrent runs from borrowing each other's report: imas_validator writes the
+    reports of runs started in the same second into one folder stamped to that second,
+    each file named after its URI.
+    """
+    log = CampaignLog(parallel=jobs > 1)
+    prepare_workspace()
+
+    def worker(shot):
+        return validate_shot(shot, timeout, uri_template, validator_args, log)
+
+    if jobs > 1:
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            succeeded = list(pool.map(worker, shots))
+    else:
+        succeeded = [worker(shot) for shot in shots]
+
+    return [shot for shot, ok in zip(shots, succeeded) if not ok]
+
+def run_campaign(start_shot, end_shot, timeout, uri_template, validator_args=None, jobs=DEFAULT_JOBS):
+    print(f"Validation campaign : {start_shot} to {end_shot} ({jobs} job(s) at a time)")
+
+    crashed = run_shots(list(range(start_shot, end_shot + 1)), timeout, uri_template,
+                        validator_args, jobs)
 
     print("\nCampaign finished.")
     print(f"Files collected in : {COLLECTED_DIR}")
@@ -172,13 +239,10 @@ def run_campaign(start_shot, end_shot, timeout, uri_template, validator_args=Non
         print(f"Crashed shots : {crashed}")
         print(f"Retry them with : --retry-crashed")
 
-def retry_crashed_shots(timeout, uri_template, validator_args=None):
+def retry_crashed_shots(timeout, uri_template, validator_args=None, jobs=DEFAULT_JOBS):
     if not os.path.exists(CRASH_LOG):
         print(f"File {CRASH_LOG} not found.")
         return
-
-    if not os.path.exists(COLLECTED_DIR):
-        os.makedirs(COLLECTED_DIR)
 
     with open(CRASH_LOG, 'r') as f:
         lines = f.readlines()
@@ -205,8 +269,7 @@ def retry_crashed_shots(timeout, uri_template, validator_args=None):
     with open(CRASH_LOG, 'w') as f:
         f.writelines(clean_lines)
 
-    for shot in sorted(shots_to_retry):
-        validate_shot(shot, timeout, uri_template, validator_args)
+    run_shots(sorted(shots_to_retry), timeout, uri_template, validator_args, jobs)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="IMAS validation executor")
@@ -214,6 +277,7 @@ if __name__ == "__main__":
     parser.add_argument("--start-shot", type=int, default=START_SHOT, help="Start shot number")
     parser.add_argument("--end-shot", type=int, default=END_SHOT, help="End shot number")
     parser.add_argument("--timeout", "-t", type=int, default=TIMEOUT_SECONDS, help="Timeout for each validation in seconds")
+    parser.add_argument("--jobs", "-j", type=int, default=DEFAULT_JOBS, help=f"Validations to run at the same time (defaults to {DEFAULT_JOBS}; each one holds a whole IDS in memory)")
     
     default_uri = os.environ.get("IMAS_URI_TEMPLATE") or DEFAULT_URI_TEMPLATE
     parser.add_argument("--uri-template", default=default_uri, help="URI template for IMAS (contains {shot})")
@@ -237,9 +301,13 @@ if __name__ == "__main__":
     except (KeyError, IndexError, ValueError) as exc:
         parser.error(f"The URI template cannot be formatted: {exc}")
 
+    # A campaign at jobs=0 would queue forever inside the executor.
+    if args.jobs < 1:
+        parser.error("--jobs must be at least 1.")
+
     if args.retry_crashed:
-        retry_crashed_shots(args.timeout, args.uri_template, args.validator_args)
+        retry_crashed_shots(args.timeout, args.uri_template, args.validator_args, args.jobs)
     else:
         if args.start_shot <= 0 or args.end_shot <= 0:
             parser.error("--start-shot and --end-shot are required (or must be configured in script).")
-        run_campaign(args.start_shot, args.end_shot, args.timeout, args.uri_template, args.validator_args)
+        run_campaign(args.start_shot, args.end_shot, args.timeout, args.uri_template, args.validator_args, args.jobs)

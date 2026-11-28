@@ -31,6 +31,7 @@ or you can alternatively install imas-validator from sources (see https://imas-p
   *   `--start-shot`: The first shot number of the campaign. Required on the command line unless the `START_SHOT` constant at the top of the script is set: it defaults to `-1`, and the script exits with an error when either bound is missing.
   *   `--end-shot`: The last shot number of the campaign. Same requirement as `--start-shot` (`END_SHOT` also defaults to `-1`).
   *   `--timeout` or `-t`: (Optional) The maximum time (in seconds) to wait for each validation script to complete before considering it crashed. Defaults to `1000` seconds.
+  *   `--jobs` or `-j`: (Optional) How many validations to run at the same time. Defaults to `1`. Each job is a separate `imas_validator` process holding a whole IDS in memory, so the campaign's memory is roughly the sum of its jobs: WEST 65782 alone peaked at 15.7 GB and was killed by the cgroup, so a range containing shots of that size is better left at one job. Concurrent runs share one `validate_reports` folder (it is stamped to the second) but never the same file, since each report is named after its URI; the per-shot `report.html` index inside it is rewritten by the last run to finish, so after a parallel campaign it lists only one shot. The `.txt` reports the pipeline reads are unaffected.
   *   `-- [EXTRA_VALIDATOR_ARGS]`: (Optional) Additional arguments to be passed directly to the `imas_validator` command. Note: use `--` to separate these arguments from the script's own options; they are appended after the URI, which is what `imas_validator validate` expects.
 
   Alternatively, you can set the `IMAS_URI_TEMPLATE` environment variable, or the `DEFAULT_URI_TEMPLATE` constant at the top of the script.
@@ -44,6 +45,11 @@ or you can alternatively install imas-validator from sources (see https://imas-p
   **Example with timeout:** To validate shots from 57270 to 57275 with a 5-minute timeout for each:
   ```bash
   python imas_validator_executer.py --start-shot 57270 --end-shot 57275 --timeout 300 --uri-template "imas:hdf5?path=/Imas_public/public/imasdb/west/3/{shot}/0"
+  ```
+
+  **Example with parallel jobs:** To validate the same range four validations at a time:
+  ```bash
+  python imas_validator_executer.py --start-shot 57270 --end-shot 57275 --jobs 4 --uri-template "imas:hdf5?path=/Imas_public/public/imasdb/west/3/{shot}/0"
   ```
 
 - **Retry crashed validations:**

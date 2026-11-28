@@ -1,7 +1,9 @@
 import os
+import subprocess
 import sys
 import time
 import types
+from pathlib import Path
 
 import pytest
 
@@ -11,7 +13,7 @@ URI_TEMPLATE = "imas:hdf5?path=/imasdb/west/3/{shot}/0"
 
 # Stands in for imas_validator: writes a report whose 'Tested URI :' line names the
 # shot, exits non-zero (which the real tool does whenever violations are found),
-# and can be told to crash or hang for specific shots.
+# and can be told to crash, hang, run slowly, or wait for a number of peers.
 FAKE_VALIDATOR = '''
 import os, sys, time
 
@@ -26,6 +28,24 @@ if shot in os.environ.get("FAKE_CRASH_SHOTS", "").split(","):
 
 if shot in os.environ.get("FAKE_HANG_SHOTS", "").split(","):
     time.sleep(30)
+
+barrier = os.environ.get("FAKE_BARRIER", "")
+if barrier:
+    # Holds this process until that many validators run at once, so a test can tell
+    # whether --jobs really runs them side by side instead of only launching early.
+    participants, seconds = (int(value) for value in barrier.split(","))
+    rendezvous = os.environ["FAKE_BARRIER_FILE"]
+    with open(rendezvous, "a") as handle:
+        os.write(handle.fileno(), b"x")
+    deadline = time.time() + seconds
+    while os.path.getsize(rendezvous) < participants and time.time() < deadline:
+        time.sleep(0.05)
+    if os.path.getsize(rendezvous) < participants:
+        sys.stderr.write("barrier of %d validators not reached\\n" % participants)
+        raise SystemExit(1)
+
+if shot in os.environ.get("FAKE_SLOW_SHOTS", "").split(","):
+    time.sleep(1)
 
 folder = os.path.join("validate_reports", time.strftime("run_%Y%m%d_%H%M%S"))
 os.makedirs(folder, exist_ok=True)
@@ -200,3 +220,85 @@ def test_non_tail_uri_requires_the_exact_uri(tmp_path):
 ])
 def test_shot_from_uri_tail(uri, expected):
     assert ex.shot_from_uri_tail(uri) == expected
+
+
+def set_barrier(workspace, monkeypatch, participants, seconds=2):
+    """Makes every validator wait until that many of them run at once."""
+    monkeypatch.setenv("FAKE_BARRIER_FILE", str(workspace / "barrier.txt"))
+    monkeypatch.setenv("FAKE_BARRIER", f"{participants},{seconds}")
+
+
+def test_jobs_runs_that_many_validators_at_once(workspace, monkeypatch):
+    # No validator writes its report until four of them are running, so the campaign
+    # collects all four reports only if --jobs really runs them side by side.
+    set_barrier(workspace, monkeypatch, 4)
+    ex.run_campaign(300, 303, 30, URI_TEMPLATE, jobs=4)
+
+    assert collected(workspace) == ["300.txt", "301.txt", "302.txt", "303.txt"]
+    assert crash_log(workspace) == ""
+
+
+def test_fewer_jobs_than_the_barrier_asks_never_reaches_it(workspace, monkeypatch):
+    # With two jobs only two validators run at a time, so the first two cannot reach a
+    # barrier of four and are logged as crashes. The bytes they left in the rendezvous
+    # file are what lets the last two through; the point stands that four of them were
+    # never running side by side.
+    set_barrier(workspace, monkeypatch, 4)
+    ex.run_campaign(304, 307, 30, URI_TEMPLATE, jobs=2)
+
+    assert collected(workspace) == ["306.txt", "307.txt"]
+    lines = crash_log(workspace).splitlines()
+    assert sorted(line.split(" : ")[0] for line in lines) == ["Shot 304", "Shot 305"]
+    # Several workers append at once: each line stays whole and names its own shot.
+    assert all("barrier of 4 validators not reached" in line for line in lines)
+
+
+def test_parallel_campaign_still_attributes_reports_to_their_shot(workspace, monkeypatch):
+    # Six concurrent runs share one validate_reports folder, which is exactly how the
+    # previous implementation came to hand out one shot's report to another shot.
+    monkeypatch.setenv("FAKE_CRASH_SHOTS", "405")
+    ex.run_campaign(401, 406, 30, URI_TEMPLATE, jobs=6)
+
+    assert collected(workspace) == ["401.txt", "402.txt", "403.txt", "404.txt", "406.txt"]
+    for shot in (401, 402, 403, 404, 406):
+        text = (workspace / ex.COLLECTED_DIR / f"{shot}.txt").read_text()
+        assert f"Tested URI : imas:hdf5?path=/imasdb/west/3/{shot}/0" in text
+    assert "Shot 405 : No report produced for this shot" in crash_log(workspace)
+
+
+def test_run_shots_keeps_shot_order_whatever_the_completion_order(workspace, monkeypatch):
+    monkeypatch.setenv("FAKE_SLOW_SHOTS", "401")  # the first shot finishes last
+    monkeypatch.setenv("FAKE_CRASH_SHOTS", "402,403")
+
+    crashed = ex.run_shots([401, 402, 403, 404], 30, URI_TEMPLATE, jobs=4)
+
+    assert crashed == [402, 403]
+
+
+def test_retry_crashed_shots_retries_in_parallel(workspace, monkeypatch):
+    monkeypatch.setenv("FAKE_CRASH_SHOTS", "410,411")
+    ex.run_campaign(410, 411, 30, URI_TEMPLATE)
+    assert collected(workspace) == []
+
+    monkeypatch.delenv("FAKE_CRASH_SHOTS")
+    ex.retry_crashed_shots(30, URI_TEMPLATE, jobs=2)
+
+    assert collected(workspace) == ["410.txt", "411.txt"]
+
+
+def test_campaign_creates_the_validator_report_root_before_launching(workspace):
+    # imas_validator creates that root itself with mkdir(exist_ok=False), which two
+    # concurrent runs could both attempt; creating it up front closes the race.
+    ex.run_campaign(420, 421, 30, URI_TEMPLATE, jobs=2)
+
+    assert (workspace / ex.VALIDATE_REPORTS_ROOT).is_dir()
+
+
+def test_jobs_below_one_is_refused(workspace):
+    completed = subprocess.run(
+        [sys.executable, str(Path(ex.__file__).resolve()), "--uri-template", URI_TEMPLATE,
+         "--start-shot", "1", "--end-shot", "2", "--jobs", "0"],
+        capture_output=True, text=True, cwd=workspace)
+
+    assert completed.returncode == 2
+    assert "--jobs must be at least 1" in completed.stderr
