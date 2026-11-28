@@ -1,5 +1,40 @@
 # IMAS-Validation-Manager
 
+## Quick start
+
+Install the `imas_validator` command the scripts drive, then the Python libraries they import:
+
+```bash
+pip install imas-validator
+pip install -r requirements.txt
+```
+
+A shot range to a readable report is one command, which runs the validation campaign and the two report stages behind it:
+
+```bash
+python run_validation_pipeline.py --start-shot 57270 --end-shot 57275 --uri-template "imas:hdf5?path=/Imas_public/public/imasdb/west/3/{shot}/0" --jobs 4
+```
+
+It writes everything relative to the current directory:
+
+| File | What it is |
+| --- | --- |
+| `collected_txt_reports/<shot>.txt` | the report of one shot, as `imas_validator` produced it |
+| `validate_reports/<timestamp>/` | what the validator wrote itself: one report per shot named after its URI, plus a `report.html` index for the folder |
+| `crashed_validation.txt` | one line per shot that timed out or produced no report, so a clean campaign leaves no such file; `--retry-crashed` reads it back |
+| `collected_txt_reports/global_report.json` | every shot aggregated: one entry per IDS system and occurrence, listing the rules that failed |
+| `collected_txt_reports/global_report.csv` | the same detail, one row per violation, for a spreadsheet |
+| `collected_txt_reports/synthesis_global_report.md` | the executive summary as text, for the terminal or a merge review |
+| `collected_txt_reports/synthesis_global_report.html` | that same summary as one self-contained page, for sharing or printing |
+
+Read the aggregate in the terminal, or open the summary in a browser:
+
+```bash
+python report_viewer.py collected_txt_reports/global_report.json
+```
+
+The rest of this guide documents each script on its own: its options, its output format, and how to re-run only part of the chain (`run_validation_pipeline.py --skip-validate` replays the two report stages on reports that already exist).
+
 ## Usage Guide
 
 This repository contains five scripts for managing IMAS validation reports: `run_validation_pipeline.py`, which runs the whole chain, and the three stages it drives (`imas_validator_executer.py`, `imas_global_validator.py`, `generate_synthesis.py`) plus `report_viewer.py`, which explores an aggregated report in the terminal.
@@ -23,7 +58,7 @@ Everything is written relative to the current directory, as when the three scrip
 
 **Failure policy.** The chain stops at the step that fails, naming that step and its exit code, and leaves no partial final report behind. A campaign in which some shots crashed is not a failed step: the run says how many shots are listed in `crashed_validation.txt`, names them, and still aggregates the reports that do exist. A campaign that produced no report at all is refused before aggregation, because an empty global report reads like a clean campaign.
 
-**Output.** At the end the script lists the four deliverables with their sizes: `collected_txt_reports/global_report.json`, `.csv`, and next to them `synthesis_global_report.md` and `synthesis_global_report.html`.
+**Output.** At the end the script lists the four deliverables with their sizes: `collected_txt_reports/global_report.json` and `.csv`, and next to them `collected_txt_reports/synthesis_global_report.md` and `.html`.
 
 ### 1. `imas_validator_executer.py`
 
