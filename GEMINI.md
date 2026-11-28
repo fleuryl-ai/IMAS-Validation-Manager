@@ -42,6 +42,5 @@ python generate_synthesis.py [PATH_TO_JSON_FILE]
 
 - Scripts are written in Python 3.
 - Interactive components use the `textual` library.
-- Data processing relies on `pandas` for aggregation and reporting.
+- Only `generate_synthesis.py` uses `pandas` (to group rules by category); the executer and the aggregator use the standard library.
 - Reports are generated in `.txt`, `.json`, `.csv`, and `.md` formats.
-- *Note:* The README file contains a typo referring to `synthesis_generator.py` instead of the actual file name `generate_synthesis.py`.
