@@ -130,3 +130,65 @@ def test_multiline_value_of_a_dict_key_is_not_cut(tmp_path):
     labels, _ = inspect(path)
 
     assert "message: psi must be monotonically increasing from the magnetic axis" in labels
+
+
+def test_the_keys_the_readme_documents_act_on_the_tree(tmp_path):
+    # The README keys come from Tree.BINDINGS of the pinned textual release plus the
+    # two the viewer adds, and nothing else pins them. The old wording ("use arrow
+    # keys to navigate the tree") hid that the plain arrows only move the cursor.
+    path = write_report(tmp_path, [cocos(
+        messages=["COCOS 11: q must have the sign of Ip*B0"],
+        impacted_shots=[{"shot": "54924", "nodes_count": 1, "nodes": ["time"]}])])
+
+    async def run():
+        app = rv.UltraCleanValidationExplorer(str(path))
+        async with app.run_test() as pilot:
+            tree = app.query_one("#json-tree", Tree)
+            app.set_focus(tree)
+            tree.root.expand()
+            await pilot.pause()
+
+            await pilot.press("down")
+            await pilot.pause()
+            at_cursor = str(tree.get_node_at_line(tree.cursor_line).label)
+
+            # Space is what reveals the children, and Down walks into them.
+            await pilot.press("space")
+            await pilot.pause()
+            await pilot.press("down")
+            await pilot.pause()
+            rule = tree.get_node_at_line(tree.cursor_line)
+            rule_at_cursor = str(rule.label)
+
+            await pilot.press("space")
+            await pilot.pause()
+            after_space = rule.is_expanded
+
+            await pilot.press("space")
+            await pilot.pause()
+            after_second_space = rule.is_expanded
+
+            await pilot.press("enter")
+            await pilot.pause()
+            after_enter = rule.is_expanded
+
+            cursor_before_right = tree.cursor_line
+            await pilot.press("right")
+            await pilot.pause()
+            cursor_after_right = tree.cursor_line
+
+            await pilot.press("shift+left")
+            await pilot.pause()
+            after_shift_left = str(tree.get_node_at_line(tree.cursor_line).label)
+
+            return (at_cursor, rule_at_cursor,
+                    (after_space, after_second_space, after_enter),
+                    (cursor_before_right, cursor_after_right), after_shift_left)
+
+    at_cursor, rule_at_cursor, toggles, right, after_shift_left = asyncio.run(run())
+
+    assert at_cursor == "equilibrium (occ 0)"
+    assert rule_at_cursor == "Rule validate_cocos11_equilibrium"
+    assert toggles == (True, False, True), "Space toggles, Enter only expands"
+    assert right[0] == right[1], "plain Right is not bound, so it must not move the cursor"
+    assert after_shift_left == "equilibrium (occ 0)", "Shift+Left goes to the parent"

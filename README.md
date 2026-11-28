@@ -138,9 +138,18 @@ python report_viewer.py collected_txt_reports/global_report.json
 ```
 
 **In-App Controls:**
-- Use arrow keys to navigate the tree.
-- `q`: Quit the application.
-- `r`: Reload the report file from disk.
+
+| Key | What it does |
+| --- | --- |
+| `Up` / `Down` | Move the cursor through the visible lines. |
+| `Space` | Collapse or expand the node under the cursor. This is the key that loads a `nodes` list: its content is only read from the JSON when its node is opened. |
+| `Enter` | Expand the node under the cursor. |
+| `Shift` + `Up` / `Down` | Jump to the previous / next sibling of the current node. |
+| `Shift` + `Left` / `Right` | Go to the parent / to the next ancestor. |
+| `q` | Quit the application. |
+| `r` | Reload the report file from disk: the tree is rebuilt from scratch, which also releases an expanded `nodes` list. |
+
+The plain `Left` and `Right` arrows are not bound, so a tree does not collapse with them: use `Shift` + `Left`/`Right` to move up, or `Space` to collapse the node under the cursor. These are the bindings of `Tree` in the pinned `textual` release plus the two the viewer adds (`q`, `r`); each was checked against a live WEST report.
 
 ### 4. generate_synthesis.py
 
