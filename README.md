@@ -125,7 +125,7 @@ python report_viewer.py collected_txt_reports/global_report.json
 
 ### 4. generate_synthesis.py
 
-This script generates a high-level executive summary in Markdown format from the aggregated JSON report. It organizes validation failures into logical domain categories for easier consumption by physicists and engineers.
+This script generates a high-level executive summary in Markdown and HTML from the aggregated JSON report. It organizes validation failures into logical domain categories for easier consumption by physicists and engineers.
 
 **Purpose:**
 - Transform raw aggregated data into a human-readable "Executive Synthesis".
@@ -151,5 +151,10 @@ python generate_synthesis.py collected_txt_reports/global_report.json
 ```
 
 **Output:**
-A Markdown file named `synthesis_<JSON_STEM>.md` is created next to the input file (for `global_report.json`, that is `synthesis_global_report.md`).
-Rules are listed with the number of shots they impact; the count is broken down per occurrence only when the same rule name appears under several systems or occurrences.
+Two documents holding the same content, created next to the input file:
+
+*   `synthesis_<JSON_STEM>.md` — for the terminal, git, or a merge review.
+*   `synthesis_<JSON_STEM>.html` — for sharing or printing: one self-contained file (inline CSS, no script, no external resource, no font download), which opens in any browser and prints without a page breaking inside a table.
+
+For `global_report.json`, that is `synthesis_global_report.md` and `synthesis_global_report.html`.
+Rules are listed with the number of shots they impact; the count is broken down per occurrence only when the same rule name appears under several systems or occurrences. The HTML lays those same numbers out as one table per IDS system with one column per occurrence, under a strip counting the affected systems, the rules not satisfied, and the impacted shots; a rule that fails on only some occurrences shows an em dash in the other columns.

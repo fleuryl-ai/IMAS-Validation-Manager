@@ -1,5 +1,7 @@
+import html.parser
 import json
 import os
+import re
 
 import pytest
 
@@ -33,15 +35,44 @@ def deliverables(workspace):
     return sorted(path.name for path in workspace.glob("synthesis_*.md"))
 
 
+def html_deliverables(workspace):
+    return sorted(path.name for path in workspace.glob("synthesis_*.html"))
+
+
+def parse_errors(page):
+    """Mismatched or unclosed tags of a generated page."""
+    class Checker(html.parser.HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.stack = []
+            self.errors = []
+
+        def handle_starttag(self, tag, attrs):
+            if tag in ("meta", "br", "hr", "img", "link"):
+                return
+            self.stack.append(tag)
+
+        def handle_endtag(self, tag):
+            if not self.stack or self.stack[-1] != tag:
+                self.errors.append(tag)
+            else:
+                self.stack.pop()
+
+    checker = Checker()
+    checker.feed(page)
+    return checker.errors + checker.stack
+
+
 def test_missing_report_writes_no_deliverable(workspace, capsys):
     code = gs.main([str(workspace / "absent.json")])
 
     assert code == 1
     assert deliverables(workspace) == []
+    assert html_deliverables(workspace) == []
     captured = capsys.readouterr()
     assert captured.err.startswith("Error: no report at")
     assert "imas_global_validator.py" in captured.err
-    assert "✅" not in captured.out
+    assert "\u2705" not in captured.out
 
 
 def test_truncated_json_writes_no_deliverable(workspace, capsys):
@@ -52,6 +83,7 @@ def test_truncated_json_writes_no_deliverable(workspace, capsys):
 
     assert code == 1
     assert deliverables(workspace) == []
+    assert html_deliverables(workspace) == []
     assert "not valid JSON" in capsys.readouterr().err
 
 
@@ -66,7 +98,9 @@ def test_default_input_is_the_report_the_aggregator_writes(workspace):
     assert gs.main([]) == 0
 
     assert deliverables(workspace) == ["synthesis_global_report.md"]
+    assert html_deliverables(workspace) == ["synthesis_global_report.html"]
     assert "`validate_errorbars` (2)" in (workspace / "synthesis_global_report.md").read_text()
+    assert "validate_errorbars" in (workspace / "synthesis_global_report.html").read_text()
 
 
 def test_report_without_violations_is_a_written_document(workspace):
@@ -77,6 +111,11 @@ def test_report_without_violations_is_a_written_document(workspace):
     markdown = (workspace / "synthesis_global_report.md").read_text()
     assert markdown.startswith("# IDS Validation Rules Summary")
     assert "No unsatisfied validation rule found in global_report.json." in markdown
+
+    page = (workspace / "synthesis_global_report.html").read_text()
+    assert parse_errors(page) == []
+    assert "No unsatisfied validation rule found in <code>global_report.json</code>." in page
+    assert "<table" not in page
 
 
 @pytest.mark.parametrize("wrong_shape, expected_error", [
@@ -98,6 +137,7 @@ def test_wrong_json_shape_is_refused_by_name(workspace, capsys, wrong_shape, exp
     assert gs.main([]) == 1
 
     assert deliverables(workspace) == []
+    assert html_deliverables(workspace) == []
     assert expected_error in capsys.readouterr().err
 
 
@@ -113,3 +153,99 @@ def test_entry_of_the_older_shape_is_still_synthesized(workspace):
     assert gs.main([]) == 0
 
     assert "`validate_errorbars` (1)" in (workspace / "synthesis_global_report.md").read_text()
+    assert "validate_errorbars" in (workspace / "synthesis_global_report.html").read_text()
+
+
+TWO_OCCURRENCES = {
+    "ece (occ 0)": [
+        {"rule": "generic/ece.py:validate_errorbars",
+         "impacted_shots": [{"shot": str(shot)} for shot in (100, 101)]},
+    ],
+    "ece (occ 1)": [
+        {"rule": "generic/ece.py:validate_errorbars", "impacted_shots": [{"shot": "100"}]},
+        {"rule": "generic/ece.py:validate_temperature_positive",
+         "impacted_shots": [{"shot": "102"}]},
+    ],
+}
+
+
+def test_html_gives_one_column_per_occurrence(workspace):
+    write_aggregator_default_report(workspace, TWO_OCCURRENCES)
+
+    assert gs.main([]) == 0
+
+    page = (workspace / "synthesis_global_report.html").read_text()
+    assert parse_errors(page) == []
+    assert page.count("<h3>ece") == 1
+    assert "<th scope=\"col\">occ 0</th>" in page
+    assert "<th scope=\"col\">occ 1</th>" in page
+    # validate_errorbars fails on both occurrences, the other rule only on occ 1.
+    assert ('<tr><th scope="row"><code>validate_errorbars</code></th><td>2</td><td>1</td></tr>'
+            in page)
+    assert "&mdash;" in page
+
+
+def test_html_counts_what_the_page_shows(workspace):
+    write_aggregator_default_report(workspace, TWO_OCCURRENCES)
+
+    assert gs.main([]) == 0
+
+    page = (workspace / "synthesis_global_report.html").read_text()
+    facts = dict(re.findall(r"<dt>(.*?)</dt><dd>(\d+)</dd>", page))
+    # One system, two rules across its occurrences (not three (system, occ, rule) entries),
+    # and the distinct shots mentioned anywhere in the report.
+    assert facts == {"Systems affected": "1", "Rules not satisfied": "2", "Impacted shots": "3"}
+
+
+def test_both_documents_say_the_same_thing(workspace):
+    write_aggregator_default_report(workspace, TWO_OCCURRENCES)
+
+    assert gs.main([]) == 0
+
+    markdown = (workspace / "synthesis_global_report.md").read_text()
+    page = (workspace / "synthesis_global_report.html").read_text()
+    for rule in ("validate_errorbars", "validate_temperature_positive"):
+        assert f"`{rule}`" in markdown
+        assert f"<code>{rule}</code>" in page
+    assert "occ 0 to 1" in markdown and "occ 0 to 1" in page
+
+
+def test_html_escapes_report_content(workspace):
+    write_aggregator_default_report(workspace, {
+        "ece (occ 0)": [{"rule": "generic/ece.py:validate_<b>&amp;_bars",
+                         "impacted_shots": [{"shot": "100"}]}],
+    })
+
+    assert gs.main([]) == 0
+
+    page = (workspace / "synthesis_global_report.html").read_text()
+    assert "validate_&lt;b&gt;&amp;amp;_bars" in page
+    assert "<code>validate_<b>" not in page
+
+
+def test_html_carries_no_external_resource_or_script(workspace):
+    write_aggregator_default_report(workspace)
+
+    assert gs.main([]) == 0
+
+    page = (workspace / "synthesis_global_report.html").read_text()
+    assert "<style>" in page
+    for forbidden in ("<script", "src=", "href=\"http", "@import", "url("):
+        assert forbidden not in page
+
+
+def test_uncategorized_system_reaches_both_documents(workspace):
+    write_aggregator_default_report(workspace, {
+        "thomson_scattering (occ 0)": [
+            {"rule": "generic/ts.py:validate_laser_wavelength", "impacted_shots": [{"shot": "100"}]},
+        ],
+    })
+
+    assert gs.main([]) == 0
+
+    markdown = (workspace / "synthesis_global_report.md").read_text()
+    page = (workspace / "synthesis_global_report.html").read_text()
+    assert "### Other / Uncategorized" in markdown
+    assert "validate_laser_wavelength" in markdown
+    assert "<h2>Other / Uncategorized</h2>" in page
+    assert "validate_laser_wavelength" in page

@@ -1,3 +1,4 @@
+import html
 import json
 import re
 import sys
@@ -7,6 +8,25 @@ from pathlib import Path
 # imas_global_validator.py writes '<directory>/global_report.json' by default, so
 # running this script without an argument picks up that report.
 DEFAULT_INPUT_FILE = "global_report.json"
+
+# Report categories, in the order the synthesis presents them. Systems outside this
+# map are listed under 'Other / Uncategorized' so no data is dropped.
+CATEGORIES_CONFIG = {
+    "Diagnostics": [
+        "camera_ir", "bolometer", "calorimetry", "ece", "interferometer",
+        "reflectometer_profile", "spectrometer_visible",
+        "spectrometer_x_ray_crystal", "hard_x_rays"
+    ],
+    "Profiles and Equilibrium": [
+        "core_profiles", "equilibrium"
+    ],
+    "Magnetics and Antennas": [
+        "magnetics", "pf_active", "pf_passive", "lh_antennas"
+    ],
+    "Summary": [
+        "summary"
+    ]
+}
 
 class InvalidReport(ValueError):
     """The JSON file parses, but is not an aggregated validation report."""
@@ -41,6 +61,233 @@ def validate_report(data, source):
                 raise InvalidReport(f"{source}: '{category}' entry {index} is not a rule object "
                                     f"(needs 'rule' and an 'impacted_shots' list)")
 
+def read_report(json_path):
+    """Loads and validates the aggregated report behind a synthesis request."""
+    input_path = Path(json_path)
+    with open(input_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+
+    validate_report(data, str(input_path))
+    return input_path, data
+
+def build_summary(data):
+    """Groups the report into sections of systems of rules, once for both renderers.
+
+    A section is {'header', 'systems'}; a system is {'name', 'occ_min', 'occ_max',
+    'rules'}; a rule is {'rule', 'occs': [(occ, impacted items), ...]} in occurrence
+    order. Systems and rules keep the order in which the report lists them, which is
+    what makes the two documents say the same thing.
+    """
+    rows = []
+    shots = set()
+
+    for raw_category, items in data.items():
+        system_base, occ = parse_category_string(raw_category)
+
+        for item in items:
+            full_rule = item["rule"]
+            rule_name = full_rule.split(":")[-1] if ":" in full_rule else full_rule
+
+            for shot in item["impacted_shots"]:
+                identifier = shot if isinstance(shot, str) else shot.get("shot")
+                if identifier is not None:
+                    shots.add(str(identifier))
+
+            # Nettoyage du nom de la règle (identique à votre export_report.py)
+            if item["impacted_shots"]:
+                rows.append({
+                    "system": system_base,
+                    "occ": occ,
+                    "rule": rule_name,
+                    "value": len(item["impacted_shots"])
+                })
+
+    if not rows:
+        return [], {"systems": 0, "rules": 0, "shots": len(shots)}
+
+    processed_df = pd.DataFrame(rows)
+    consumed_systems = set()
+    sections = []
+
+    def as_system(display, system_df):
+        rules = []
+        for rule in system_df['rule'].unique():
+            rule_df = system_df[system_df['rule'] == rule].sort_values('occ')
+            rules.append({"rule": rule, "occs": list(zip(rule_df['occ'], rule_df['value']))})
+        return {
+            "name": display,
+            "occ_min": int(system_df['occ'].min()),
+            "occ_max": int(system_df['occ'].max()),
+            "rules": rules,
+        }
+
+    # 1. Traitement des catégories définies
+    for cat_header, systems in CATEGORIES_CONFIG.items():
+        systems_lower = [s.lower() for s in systems]
+        cat_df = processed_df[processed_df['system'].isin(systems_lower)]
+        if cat_df.empty:
+            continue
+
+        section_systems = []
+        # Tri selon l'ordre défini dans le dictionnaire de config
+        for sys_template in systems:
+            sys_df = cat_df[cat_df['system'] == sys_template.lower()]
+            if sys_df.empty:
+                continue
+            consumed_systems.add(sys_template.lower())
+            section_systems.append(as_system(sys_template, sys_df))
+
+        if section_systems:
+            sections.append({"header": cat_header, "systems": section_systems})
+
+    # 2. Gestion des systèmes non catégorisés
+    uncategorized_df = processed_df[~processed_df['system'].isin(consumed_systems)]
+    if not uncategorized_df.empty:
+        sections.append({
+            "header": "Other / Uncategorized",
+            "systems": [as_system(system, uncategorized_df[uncategorized_df['system'] == system])
+                        for system in sorted(uncategorized_df['system'].unique())],
+        })
+
+    stats = {
+        "systems": len(consumed_systems) + (len(set(uncategorized_df['system']))
+                                            if not uncategorized_df.empty else 0),
+        "rules": sum(len(system["rules"]) for section in sections for system in section["systems"]),
+        "shots": len(shots),
+    }
+    return sections, stats
+
+def _occ_label(occ_min, occ_max):
+    return f"occ {occ_min}" if occ_min == occ_max else f"occ {occ_min} to {occ_max}"
+
+def render_markdown(sections, source_name):
+    """Renders the summary as the Markdown deliverable."""
+    if not sections:
+        return ("# IDS Validation Rules Summary\n\n"
+                f"No unsatisfied validation rule found in {source_name}.\n")
+
+    md = "# IDS Validation Rules Summary\n\n"
+    md += ("Here is the summary of unsatisfied validation rules. For each rule, the numbers "
+           "in parentheses represent the number of impacted items (shocks) for each "
+           "occurrence (`occ`) within the specified range.\n\n")
+
+    for section in sections:
+        md += f"### {section['header']}\n\n"
+
+        for system in section["systems"]:
+            md += f"* **{system['name']}** ({_occ_label(system['occ_min'], system['occ_max'])})\n\n"
+
+            uncategorized = section["header"] == "Other / Uncategorized"
+            all_occs = list(range(system["occ_min"], system["occ_max"] + 1))
+
+            for entry in system["rules"]:
+                occs = entry["occs"]
+                if uncategorized:
+                    md += f"  * `{entry['rule']}` ({', '.join(f'occ {o}: {v}' for o, v in occs)})\n\n"
+                elif len(occs) == 1:
+                    occ, value = occs[0]
+                    if system["occ_min"] != system["occ_max"]:
+                        md += f"  * `{entry['rule']}` (occ {occ}: {value})\n\n"
+                    else:
+                        md += f"  * `{entry['rule']}` ({value})\n\n"
+                elif len(occs) == len(all_occs):
+                    md += f"  * `{entry['rule']}` ({', '.join(str(v) for _, v in occs)})\n\n"
+                else:
+                    md += (f"  * `{entry['rule']}` "
+                           f"({', '.join(f'occ {o}: {v}' for o, v in occs)})\n\n")
+
+    return md
+
+def render_html(sections, stats, source_name):
+    """Renders the summary as a self-contained HTML page (inline CSS, no scripts).
+
+    One table per system, one column per occurrence, so the counts can be compared
+    across occurrences without the parenthetical notation the Markdown uses.
+    """
+    title = "IDS Validation Rules Summary"
+    parts = [f"<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n"
+             f"<meta charset=\"utf-8\">\n"
+             f"<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+             f"<title>{html.escape(title)}</title>\n<style>\n{HTML_STYLE}\n</style>\n</head>\n<body>\n"]
+
+    parts.append(f"<header>\n<h1>{html.escape(title)}</h1>\n")
+    if not sections:
+        parts.append(f"<p class=\"lead\">No unsatisfied validation rule found in "
+                     f"<code>{html.escape(source_name)}</code>.</p>\n")
+        parts.append(f"</header>\n<footer>Generated from <code>{html.escape(source_name)}</code> by "
+                     f"<code>generate_synthesis.py</code>.</footer>\n</body>\n</html>\n")
+        return "".join(parts)
+
+    parts.append("<p class=\"lead\">Summary of the validation rules that were not satisfied. "
+                 "Each system is listed once, with one column per occurrence; a cell gives the "
+                 "number of impacted items (shots) for that rule and occurrence.</p>\n")
+    parts.append("<dl class=\"facts\">\n")
+    for label, value in (("Report", source_name), ("Systems affected", stats["systems"]),
+                         ("Rules not satisfied", stats["rules"]), ("Impacted shots", stats["shots"])):
+        parts.append(f"<dt>{html.escape(label)}</dt><dd>{html.escape(str(value))}</dd>\n")
+    parts.append("</dl>\n</header>\n<main>\n")
+
+    for section in sections:
+        parts.append(f"<section>\n<h2>{html.escape(section['header'])}</h2>\n")
+        for system in section["systems"]:
+            occs = sorted({occ for entry in system["rules"] for occ, _ in entry["occs"]})
+            parts.append(f"<h3>{html.escape(system['name'])}"
+                         f"<span class=\"occ\">{_occ_label(system['occ_min'], system['occ_max'])}"
+                         f"</span></h3>\n")
+            parts.append(f"<table>\n<caption>{html.escape(system['name'])}: rules not "
+                         f"satisfied, with the number of impacted shots</caption>\n<thead>\n<tr>"
+                         f"<th scope=\"col\">Rule</th>")
+            for occ in occs:
+                parts.append(f"<th scope=\"col\">occ {occ}</th>")
+            parts.append("</tr>\n</thead>\n<tbody>\n")
+            for entry in system["rules"]:
+                values = dict(entry["occs"])
+                parts.append(f"<tr><th scope=\"row\"><code>{html.escape(entry['rule'])}</code></th>")
+                for occ in occs:
+                    parts.append(f"<td>{values[occ]}</td>" if occ in values else "<td>&mdash;</td>")
+                parts.append("</tr>\n")
+            parts.append("</tbody>\n</table>\n")
+        parts.append("</section>\n")
+
+    parts.append(f"</main>\n<footer>Generated from <code>{html.escape(source_name)}</code> by "
+                 f"<code>generate_synthesis.py</code>.</footer>\n</body>\n</html>\n")
+    return "".join(parts)
+
+HTML_STYLE = """
+:root { color-scheme: light; --ink: #1b2733; --muted: #5b6b7b; --line: #d7dee6;
+        --band: #f4f7fa; --accent: #1f4e79; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 2.5rem 1.25rem 4rem; background: #fff; color: var(--ink);
+       font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
+       Arial, sans-serif; }
+header, main, footer { max-width: 60rem; margin: 0 auto; }
+h1 { margin: 0 0 .4rem; font-size: 1.9rem; letter-spacing: -.01em; }
+.lead { margin: 0 0 1.5rem; color: var(--muted); max-width: 46rem; }
+.facts { display: flex; flex-wrap: wrap; gap: .75rem 2rem; margin: 0 0 2.5rem;
+         padding: 1rem 1.25rem; background: var(--band); border-left: 3px solid var(--accent); }
+.facts dt { font-size: .72rem; text-transform: uppercase; letter-spacing: .07em;
+            color: var(--muted); }
+.facts dd { margin: .15rem 0 0; font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+h2 { margin: 2.25rem 0 .5rem; font-size: 1.25rem; color: var(--accent);
+     border-bottom: 1px solid var(--line); padding-bottom: .35rem; }
+h3 { margin: 1.75rem 0 .5rem; font-size: 1.05rem; }
+h3 .occ { float: right; font-weight: 400; font-size: .85rem; color: var(--muted); }
+table { width: 100%; border-collapse: collapse; margin-bottom: 1.25rem;
+        font-variant-numeric: tabular-nums; }
+caption { caption-side: bottom; text-align: left; font-size: .8rem; color: var(--muted);
+          padding-top: .4rem; }
+th, td { padding: .45rem .6rem; border-bottom: 1px solid var(--line); text-align: left; }
+thead th { background: var(--band); font-size: .82rem; text-transform: uppercase;
+           letter-spacing: .05em; }
+tbody th { font-weight: 500; }
+tbody tr:nth-child(even) td { background: #fbfcfd; }
+td { text-align: right; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .92em; }
+footer { margin-top: 3rem; font-size: .82rem; color: var(--muted); }
+@media print { body { padding: 0; font-size: 11pt; } h2, h3 { break-after: avoid; }
+               table { break-inside: avoid; } .facts { background: #fff; } }
+"""
+
 def generate_markdown_synthesis(json_path):
     """Builds the Markdown synthesis of an aggregated JSON report.
 
@@ -49,140 +296,26 @@ def generate_markdown_synthesis(json_path):
     used to end up as the report body, under a 'Report saved' message. A JSON file of
     another shape raises InvalidReport rather than yielding an empty synthesis.
     """
-    input_path = Path(json_path)
-    with open(input_path, "r", encoding="utf-8") as f:
-        data = json.load(f)
+    input_path, data = read_report(json_path)
+    sections, _ = build_summary(data)
+    return render_markdown(sections, input_path.name)
 
-    validate_report(data, str(input_path))
-
-    # Configuration des catégories de rapport
-    categories_config = {
-        "Diagnostics": [
-            "camera_ir", "bolometer", "calorimetry", "ece", "interferometer", 
-            "reflectometer_profile", "spectrometer_visible", 
-            "spectrometer_x_ray_crystal", "hard_x_rays"
-        ],
-        "Profiles and Equilibrium": [
-            "core_profiles", "equilibrium"
-        ],
-        "Magnetics and Antennas": [
-            "magnetics", "pf_active", "pf_passive", "lh_antennas"
-        ],
-        "Summary": [
-            "summary"
-        ]
-    }
-
-    # Extraction des données du JSON
-    rows = []
-    all_found_systems = set()
-
-    for raw_category, items in data.items():
-        system_base, occ = parse_category_string(raw_category)
-        all_found_systems.add(system_base)
-
-        for item in items:
-            # Nettoyage du nom de la règle (identique à votre export_report.py)
-            full_rule = item["rule"]
-            rule_name = full_rule.split(":")[-1] if ":" in full_rule else full_rule
-
-            # Récupération du compte (nombre de chocs impactés)
-            shots = item["impacted_shots"]
-            count = len(shots)
-            
-            if count > 0:
-                rows.append({
-                    "system": system_base,
-                    "occ": occ,
-                    "rule": rule_name,
-                    "value": count
-                })
-
-    if not rows:
-        return ("# IDS Validation Rules Summary\n\n"
-                f"No unsatisfied validation rule found in {input_path.name}.\n")
-
-    processed_df = pd.DataFrame(rows)
-    
-    # Construction du rapport Markdown
-    md = "# IDS Validation Rules Summary\n\n"
-    md += "Here is the summary of unsatisfied validation rules. For each rule, the numbers in parentheses represent the number of impacted items (shocks) for each occurrence (`occ`) within the specified range.\n\n"
-
-    consumed_systems = set()
-
-    # 1. Traitement des catégories définies
-    for cat_header, systems in categories_config.items():
-        systems_lower = [s.lower() for s in systems]
-        cat_df = processed_df[processed_df['system'].isin(systems_lower)]
-        
-        if cat_df.empty:
-            continue
-            
-        md += f"### {cat_header}\n\n"
-        
-        # Tri selon l'ordre défini dans le dictionnaire de config
-        for sys_template in systems:
-            sys_df = cat_df[cat_df['system'] == sys_template.lower()]
-            if sys_df.empty:
-                continue
-            
-            consumed_systems.add(sys_template.lower())
-            
-            min_occ = sys_df['occ'].min()
-            max_occ = sys_df['occ'].max()
-            range_str = f"occ {min_occ}" if min_occ == max_occ else f"occ {min_occ} to {max_occ}"
-            
-            md += f"* **{sys_template}** ({range_str})\n\n"
-            
-            # Groupement par règle pour lister les valeurs par occurrence
-            for rule in sys_df['rule'].unique():
-                rule_df = sys_df[sys_df['rule'] == rule].sort_values('occ')
-                all_possible_occs = list(range(min_occ, max_occ + 1))
-                is_continuous = len(rule_df) == len(all_possible_occs) and len(rule_df) > 1
-                
-                if is_continuous:
-                    vals = ", ".join(map(str, rule_df['value'].tolist()))
-                    md += f"  * `{rule}` ({vals})\n\n"
-                elif len(rule_df) == 1:
-                    row_data = rule_df.iloc[0]
-                    if min_occ != max_occ:
-                        md += f"  * `{rule}` (occ {row_data['occ']}: {row_data['value']})\n\n"
-                    else:
-                        md += f"  * `{rule}` ({row_data['value']})\n\n"
-                else:
-                    parts = [f"occ {r['occ']}: {r['value']}" for _, r in rule_df.iterrows()]
-                    md += f"  * `{rule}` ({', '.join(parts)})\n\n"
-
-    # 2. Gestion des systèmes non catégorisés
-    uncategorized_df = processed_df[~processed_df['system'].isin(consumed_systems)]
-    
-    if not uncategorized_df.empty:
-        md += "### Other / Uncategorized\n\n"
-        for system in sorted(uncategorized_df['system'].unique()):
-            sys_df = uncategorized_df[uncategorized_df['system'] == system]
-            
-            min_occ = sys_df['occ'].min()
-            max_occ = sys_df['occ'].max()
-            range_str = f"occ {min_occ}" if min_occ == max_occ else f"occ {min_occ} to {max_occ}"
-            
-            md += f"* **{system}** ({range_str})\n\n"
-            
-            for rule in sys_df['rule'].unique():
-                rule_df = sys_df[sys_df['rule'] == rule].sort_values('occ')
-                parts = [f"occ {r['occ']}: {r['value']}" for _, r in rule_df.iterrows()]
-                md += f"  * `{rule}` ({', '.join(parts)})\n\n"
-                    
-    return md
+def generate_html_synthesis(json_path):
+    """Builds the HTML synthesis of an aggregated JSON report, same data as the Markdown."""
+    input_path, data = read_report(json_path)
+    sections, stats = build_summary(data)
+    return render_html(sections, stats, input_path.name)
 
 def main(argv=None):
-    """Writes synthesis_<input>.md next to the input report and returns the exit code."""
+    """Writes synthesis_<input>.md and .html next to the input report; returns the exit code."""
     argv = sys.argv[1:] if argv is None else list(argv)
     input_path = Path(argv[0] if argv else DEFAULT_INPUT_FILE)
-    output_path = input_path.with_name(f"synthesis_{input_path.stem}.md")
+    markdown_path = input_path.with_name(f"synthesis_{input_path.stem}.md")
+    html_path = input_path.with_name(f"synthesis_{input_path.stem}.html")
 
     print(f"Processing JSON: {input_path}...")
     try:
-        markdown_output = generate_markdown_synthesis(input_path)
+        input_path, data = read_report(input_path)
     except FileNotFoundError:
         print(f"Error: no report at {input_path}. Run imas_global_validator.py first, "
               f"whose default output is {DEFAULT_INPUT_FILE}.", file=sys.stderr)
@@ -197,10 +330,18 @@ def main(argv=None):
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    with open(output_path, "w", encoding="utf-8") as f:
-        f.write(markdown_output)
+    sections, stats = build_summary(data)
+    # Both documents come out of the same summary, so they cannot disagree.
+    markdown_output = render_markdown(sections, input_path.name)
+    html_output = render_html(sections, stats, input_path.name)
 
-    print(f"✅ Report saved to: {output_path}")
+    with open(markdown_path, "w", encoding="utf-8") as f:
+        f.write(markdown_output)
+    with open(html_path, "w", encoding="utf-8") as f:
+        f.write(html_output)
+
+    print(f"\u2705 Markdown report saved to: {markdown_path}")
+    print(f"\u2705 HTML report saved to:     {html_path}")
     return 0
 
 if __name__ == "__main__":
