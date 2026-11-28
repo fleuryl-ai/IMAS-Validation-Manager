@@ -28,6 +28,29 @@ class UltraCleanValidationExplorer(App):
             return (match.group(1).lower(), int(match.group(2)))
         return (s.lower(), 0)
 
+    @staticmethod
+    def flat(value):
+        """Puts a value on one line: Tree.add_leaf drops everything after a newline.
+
+        imas_validator wraps long MESSAGE lines, and the aggregator keeps those
+        continuation lines, so a two-line message used to show only its first line -
+        with no hint that anything was missing.
+        """
+        return re.sub(r"\s+", " ", str(value)).strip()
+
+    @staticmethod
+    def counted_note(counted, listed):
+        """', N counted by imas_validator' when the validator counted more than listed.
+
+        imas_validator counts one node per failed sub-check while 'nodes' lists each path
+        once, so the two differ on most rules (1783 paths against 4351 counted nodes for
+        generic/cocos.py:validate_cocos11_equilibrium on WEST 55799) and the smaller
+        number reads as the validator's own total.
+        """
+        if isinstance(counted, int) and counted != listed:
+            return f", {counted} counted by imas_validator"
+        return ""
+
     def load_report(self) -> None:
         tree = self.query_one("#json-tree", Tree)
         tree.root.remove_children()
@@ -48,15 +71,22 @@ class UltraCleanValidationExplorer(App):
                 # 1. REDUNDANCY REMOVAL
                 if is_inside_shot and key == "shot":
                     continue
-                if key == "nodes_count": # Removed as it is redundant with the 'nodes' label
+
+                # 'nodes_count' is not redundant with the 'nodes' label: it is the
+                # validator's own count for this shot and rule, the label is the number
+                # of distinct paths. Showing only the list hid the difference.
+                if key == "nodes_count":
+                    parent_node.add_leaf(f"[bold cyan]nodes_count[/]: [green]{value}[/]")
                     continue
 
                 # 2. LAZY HANDLING OF 'NODES'
                 if key == "nodes" and isinstance(value, list):
                     count = len(value)
-                    label = f"[bold yellow]▶ nodes[/] [dim]({count} items)[/]"
+                    label = (f"[bold yellow]▶ nodes[/] [dim]({count} items"
+                             f"{self.counted_note(data.get('nodes_count'), count)})[/]")
                     node = parent_node.add(label, expand=False)
-                    node.data = {"lazy_content": value, "is_loaded": False}
+                    node.data = {"lazy_content": value, "is_loaded": False,
+                                 "counted": data.get("nodes_count")}
                     continue
 
                 if isinstance(value, (dict, list)):
@@ -78,7 +108,7 @@ class UltraCleanValidationExplorer(App):
                     self.build_tree(value, new_node)
                 else:
                     # Simple value
-                    parent_node.add_leaf(f"[bold cyan]{key}[/]: [green]{value}[/]")
+                    parent_node.add_leaf(f"[bold cyan]{key}[/]: [green]{self.flat(value)}[/]")
 
         elif isinstance(data, list):
             for i, item in enumerate(data):
@@ -89,7 +119,7 @@ class UltraCleanValidationExplorer(App):
                 # all its content itself, so it is a leaf: expanding it would show an
                 # empty "index [n]" node.
                 if not isinstance(item, (dict, list)):
-                    parent_node.add_leaf(f"{label} [green]{item}[/]")
+                    parent_node.add_leaf(f"{label} [green]{self.flat(item)}[/]")
                     continue
 
                 if isinstance(item, dict):
@@ -109,7 +139,8 @@ class UltraCleanValidationExplorer(App):
         
         if isinstance(custom_data, dict) and not custom_data.get("is_loaded", True):
             items = custom_data.get("lazy_content", [])
-            node.set_label(f"[bold green]▼ nodes[/] [dim]({len(items)} items)[/]")
+            node.set_label(f"[bold green]▼ nodes[/] [dim]({len(items)} items"
+                           f"{self.counted_note(custom_data.get('counted'), len(items))})[/]")
             
             if not items:
                 node.add_leaf("[italic red](Empty list in JSON)[/]")
