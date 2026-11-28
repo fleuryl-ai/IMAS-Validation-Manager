@@ -13,8 +13,11 @@ This project is a suite of Python scripts for managing IMAS (Integrated Modeling
 
 Dependencies should be installed via `pip`:
 ```bash
-pip install imas-validator imas-core textual pandas
+pip install imas-validator imas-core   # the validator the scripts drive
+pip install -r requirements.txt        # the libraries the scripts import
 ```
+`requirements.txt` pins `textual`: a newer release pulls `rich>=14.2.0`, which would
+shadow the `rich` of the IMAS module stack that `imas_validator` and IMAS-Python need.
 
 ## Usage
 

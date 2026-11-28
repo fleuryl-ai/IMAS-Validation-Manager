@@ -4,6 +4,8 @@
 
 This repository contains four scripts for managing IMAS validation reports: `imas_validator_executer.py`, `imas_global_validator.py`, `report_viewer.py` and `generate_synthesis.py`.
 
+The Python libraries they import are listed in `requirements.txt` (`pip install -r requirements.txt`). The `imas_validator` command line they drive is installed separately, as described under `imas_validator_executer.py` below.
+
 ### 1. `imas_validator_executer.py`
 
 This script is used to execute IMAS validations for a specified range of shot numbers or to retry previously crashed validations. It automates the process of running `imas_validator` and collects the generated reports.
@@ -92,9 +94,9 @@ This script provides a rich, interactive terminal-based user interface (TUI) to 
 - Allow for easy navigation and exploration of validation failures.
 
 **Prerequisites:**
-This viewer is built using the textual library. You must install it before use:
+This viewer is built using the textual library, pinned in requirements.txt:
 ```bash
-pip install textual
+pip install -r requirements.txt
 ```
 
 **How to Use:**
@@ -126,8 +128,8 @@ This script generates a high-level executive summary in Markdown format from the
 - Automatically identify and list uncategorized systems to ensure no data is lost.
 
 **Prerequisites:**
-This script requires the pandas library:
-pip install pandas
+This script requires the pandas library, listed in requirements.txt:
+pip install -r requirements.txt
 
 **How to Use:**
 ```bash

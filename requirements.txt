@@ -1,0 +1,16 @@
+# Python libraries the four scripts import:  pip install -r requirements.txt
+#
+# The validator itself is not listed: imas_validator_executer.py only runs the
+# 'imas_validator' command line, which is installed separately (see the README).
+
+pandas          # generate_synthesis.py
+
+# report_viewer.py. Pinned deliberately: textual 7.0.0 and later require rich>=14.2.0,
+# so a plain 'pip install textual' installs rich 14 under ~/.local, where it shadows
+# the rich 13.6.0 of the IMAS module stack that imas_validator and IMAS-Python import.
+# 4.0.0 is the version the viewer's tests were run against; textual 6.x also still
+# accepts rich>=13.3.3 but has not been tried here.
+textual==4.0.0
+
+# the tests: pytest -q
+pytest
