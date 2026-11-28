@@ -1,3 +1,4 @@
+import json
 import os
 
 import pytest
@@ -76,3 +77,39 @@ def test_report_without_violations_is_a_written_document(workspace):
     markdown = (workspace / "synthesis_global_report.md").read_text()
     assert markdown.startswith("# IDS Validation Rules Summary")
     assert "No unsatisfied validation rule found in global_report.json." in markdown
+
+
+@pytest.mark.parametrize("wrong_shape, expected_error", [
+    ([{"rule": "generic/ece.py:validate_errorbars", "impacted_shots": []}],
+     "is not an aggregated report: expected a JSON object keyed by '<IDS> (occ <n>)', found list"),
+    ({"ece (occ 0)": {"rule": "generic/ece.py:validate_errorbars", "impacted_shots": []}},
+     "'ece (occ 0)' is dict, expected the list of rules that failed on it"),
+    ({"ece (occ 0)": [{"impacted_shots": []}]},
+     "'ece (occ 0)' entry 0 is not a rule object (needs 'rule' and an 'impacted_shots' list)"),
+    ({"ece (occ 0)": [{"rule": "generic/ece.py:validate_errorbars"}]},
+     "entry 0 is not a rule object"),
+], ids=["json-list", "category-not-a-list", "entry-without-a-rule", "entry-without-shots"])
+def test_wrong_json_shape_is_refused_by_name(workspace, capsys, wrong_shape, expected_error):
+    # Silently skipping those entries used to write a 'No unsatisfied validation rule
+    # found' synthesis for any other JSON file: a wrong input read as a clean campaign.
+    with open(workspace / "global_report.json", "w", encoding="utf-8") as f:
+        json.dump(wrong_shape, f)
+
+    assert gs.main([]) == 1
+
+    assert deliverables(workspace) == []
+    assert expected_error in capsys.readouterr().err
+
+
+def test_entry_of_the_older_shape_is_still_synthesized(workspace):
+    # Reports written before the 'messages' aggregation carry a single 'message' key;
+    # the synthesis never read it, so refusing them would break existing reports.
+    write_aggregator_default_report(workspace, {
+        "ece (occ 0)": [{"rule": "generic/ece.py:validate_errorbars",
+                         "message": "error bars must be filled",
+                         "impacted_shots": [{"shot": "100", "nodes_count": 1, "nodes": ["time"]}]}],
+    })
+
+    assert gs.main([]) == 0
+
+    assert "`validate_errorbars` (1)" in (workspace / "synthesis_global_report.md").read_text()

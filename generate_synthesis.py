@@ -8,6 +8,9 @@ from pathlib import Path
 # running this script without an argument picks up that report.
 DEFAULT_INPUT_FILE = "global_report.json"
 
+class InvalidReport(ValueError):
+    """The JSON file parses, but is not an aggregated validation report."""
+
 def parse_category_string(cat_str):
     """Extrait le nom du système et l'occurrence d'une chaîne type 'camera_ir (occ 0)'."""
     cat_str = str(cat_str).strip()
@@ -16,16 +19,41 @@ def parse_category_string(cat_str):
         return match.group(1).strip().lower(), int(match.group(2))
     return cat_str.lower(), 0
 
+def validate_report(data, source):
+    """Refuses a JSON file that is not an aggregated report, naming what is wrong.
+
+    The aggregated shape is {'<IDS> (occ <n>)': [{'rule': ..., 'impacted_shots': [...]},
+    ...]}. Those entries used to be skipped silently, which turned any other JSON file
+    into a 'No unsatisfied validation rule found' document - a wrong input reading as
+    a clean campaign. Entries carrying only the older 'message' key stay accepted.
+    """
+    if not isinstance(data, dict):
+        raise InvalidReport(f"{source} is not an aggregated report: expected a JSON object "
+                            f"keyed by '<IDS> (occ <n>)', found {type(data).__name__}")
+
+    for category, items in data.items():
+        if not isinstance(items, list):
+            raise InvalidReport(f"{source}: '{category}' is {type(items).__name__}, expected "
+                                f"the list of rules that failed on it")
+        for index, item in enumerate(items):
+            if (not isinstance(item, dict) or not isinstance(item.get("rule"), str)
+                    or not isinstance(item.get("impacted_shots"), list)):
+                raise InvalidReport(f"{source}: '{category}' entry {index} is not a rule object "
+                                    f"(needs 'rule' and an 'impacted_shots' list)")
+
 def generate_markdown_synthesis(json_path):
     """Builds the Markdown synthesis of an aggregated JSON report.
 
     A missing or unreadable report raises instead of returning a status string: the
     caller writes whatever comes back straight into the .md deliverable, so an error
-    used to end up as the report body, under a 'Report saved' message.
+    used to end up as the report body, under a 'Report saved' message. A JSON file of
+    another shape raises InvalidReport rather than yielding an empty synthesis.
     """
     input_path = Path(json_path)
     with open(input_path, "r", encoding="utf-8") as f:
         data = json.load(f)
+
+    validate_report(data, str(input_path))
 
     # Configuration des catégories de rapport
     categories_config = {
@@ -50,22 +78,16 @@ def generate_markdown_synthesis(json_path):
     all_found_systems = set()
 
     for raw_category, items in data.items():
-        if not isinstance(items, list):
-            continue
-            
         system_base, occ = parse_category_string(raw_category)
         all_found_systems.add(system_base)
-        
+
         for item in items:
-            if not isinstance(item, dict) or "rule" not in item:
-                continue
-            
             # Nettoyage du nom de la règle (identique à votre export_report.py)
-            full_rule = item.get("rule", "")
+            full_rule = item["rule"]
             rule_name = full_rule.split(":")[-1] if ":" in full_rule else full_rule
-            
+
             # Récupération du compte (nombre de chocs impactés)
-            shots = item.get("impacted_shots", [])
+            shots = item["impacted_shots"]
             count = len(shots)
             
             if count > 0:
@@ -170,6 +192,9 @@ def main(argv=None):
         return 1
     except json.JSONDecodeError as exc:
         print(f"Error: {input_path} is not valid JSON: {exc}", file=sys.stderr)
+        return 1
+    except InvalidReport as exc:
+        print(f"Error: {exc}", file=sys.stderr)
         return 1
 
     with open(output_path, "w", encoding="utf-8") as f:
