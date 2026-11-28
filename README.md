@@ -2,9 +2,28 @@
 
 ## Usage Guide
 
-This repository contains four scripts for managing IMAS validation reports: `imas_validator_executer.py`, `imas_global_validator.py`, `report_viewer.py` and `generate_synthesis.py`.
+This repository contains five scripts for managing IMAS validation reports: `run_validation_pipeline.py`, which runs the whole chain, and the three stages it drives (`imas_validator_executer.py`, `imas_global_validator.py`, `generate_synthesis.py`) plus `report_viewer.py`, which explores an aggregated report in the terminal.
 
 The Python libraries they import are listed in `requirements.txt` (`pip install -r requirements.txt`). The `imas_validator` command line they drive is installed separately, as described under `imas_validator_executer.py` below.
+
+### Running the whole chain: `run_validation_pipeline.py`
+
+Getting from a shot range to a readable report takes three scripts in order. This one runs them and passes the report directory and the report base name from one to the next, so you only state the campaign:
+
+```bash
+python run_validation_pipeline.py --start-shot 57270 --end-shot 57275 --uri-template "imas:hdf5?path=/Imas_public/public/imasdb/west/3/{shot}/0" --jobs 4
+```
+
+Everything is written relative to the current directory, as when the three scripts are run by hand.
+
+**Options.** The campaign options are those of `imas_validator_executer.py` and are passed through unchanged: `--start-shot`, `--end-shot`, `--timeout`/`-t`, `--jobs`/`-j`, `--retry-crashed`, `--uri-template`, and any `imas_validator` argument after `--`. Two more belong to the chain itself:
+
+*   `--skip-validate`: aggregate and synthesize the reports already in `collected_txt_reports`, without launching a campaign.
+*   `--output` or `-o`: base path for the aggregated report, without extension. Defaults to `collected_txt_reports/global_report`, which is the report the synthesis step then documents.
+
+**Failure policy.** The chain stops at the step that fails, naming that step and its exit code, and leaves no partial final report behind. A campaign in which some shots crashed is not a failed step: the run says how many shots are listed in `crashed_validation.txt`, names them, and still aggregates the reports that do exist. A campaign that produced no report at all is refused before aggregation, because an empty global report reads like a clean campaign.
+
+**Output.** At the end the script lists the four deliverables with their sizes: `collected_txt_reports/global_report.json`, `.csv`, and next to them `synthesis_global_report.md` and `synthesis_global_report.html`.
 
 ### 1. `imas_validator_executer.py`
 
