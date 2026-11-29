@@ -101,6 +101,15 @@ def main(argv=None):
     if args.validator_args and args.validator_args[0] == "--":
         args.validator_args = args.validator_args[1:]
 
+    # Only step 1 reads those arguments, so --skip-validate would drop them without a
+    # trace: the report would then describe a campaign run under a different ruleset
+    # than the one asked for.
+    if args.skip_validate and args.validator_args:
+        parser.error("--skip-validate skips the only step that reads the imas_validator "
+                     f"arguments ({' '.join(args.validator_args)}). Drop one of the two: "
+                     "run the campaign for them to apply, or leave them out to report on "
+                     f"the reports already in {executer.COLLECTED_DIR}.")
+
     output_base = args.output or os.path.join(executer.COLLECTED_DIR, "global_report")
     json_report = f"{output_base}.json"
 

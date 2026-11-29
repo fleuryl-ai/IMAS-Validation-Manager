@@ -142,6 +142,28 @@ def test_skip_validate_aggregates_what_is_already_collected(workspace, capsys):
     assert (reports / "synthesis_global_report.md").exists()
 
 
+def test_validator_arguments_are_refused_when_the_step_that_reads_them_is_skipped(workspace, capsys):
+    # The two options contradict each other, and the contradiction is invisible from
+    # the outside: --skip-validate drops the only step that reads the validator
+    # arguments, so the report would describe a campaign run under a ruleset nobody
+    # asked for. Reports are seeded on purpose: without the guard this command line
+    # would go on and write the deliverables.
+    reports = workspace / "collected_txt_reports"
+    reports.mkdir()
+    (reports / "310.txt").write_text(
+        "Tested URI : imas:hdf5?path=/imasdb/west/3/310/0\nFAILED IDSs:\n"
+        "- IDS ece occurrence 0\n    RULE: generic/ece.py:validate_errorbars\n"
+        "    MESSAGE: error bars must be filled\n    NODES COUNT: 1\n    NODES: ['time']\n")
+
+    with pytest.raises(SystemExit) as refused:
+        pipeline.main(["--skip-validate", "--", "--ruleset", "mine"])
+
+    assert refused.value.code == 2
+    assert "--ruleset mine" in capsys.readouterr().err
+    assert validator_calls(workspace) == []
+    assert deliverables(workspace) == ["collected_txt_reports/310.txt"], "nothing new is written"
+
+
 def test_retry_crashed_reruns_only_the_failed_shot(workspace, monkeypatch):
     monkeypatch.setenv("FAKE_CRASH_SHOTS", "320")
     assert pipeline.main(["--start-shot", "320", "--end-shot", "321",
