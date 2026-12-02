@@ -19,7 +19,7 @@ VALIDATE_REPORTS_ROOT = "validate_reports"
 COLLECTED_DIR = "collected_txt_reports"
 CRASH_LOG = "crashed_validation.txt"
 
-TIMEOUT_SECONDS = 1000
+TIMEOUT_SECONDS = 1200
 
 # Validations run at the same time. Each one is a separate imas_validator process
 # holding its IDS in memory, so this multiplies the memory a campaign needs: WEST
