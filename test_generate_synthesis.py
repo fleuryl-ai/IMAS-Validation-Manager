@@ -31,6 +31,24 @@ def write_aggregator_default_report(tmp_path, data=REPORT):
     return tmp_path / "global_report.json"
 
 
+def write_campaign(tmp_path, **fields):
+    """Writes the manifest run_validation_pipeline.py places next to the report."""
+    manifest = {
+        "generator": "run_validation_pipeline.py",
+        "mode": "campaign",
+        "shot_range": [57270, 57275],
+        "uri_template": "imas:hdf5?path=/Imas_public/public/imasdb/west/3/{shot}/0",
+        "jobs": 4,
+        "timeout_seconds": 1200,
+        "validator_args": ["--extra-rule-dirs", "my_rules", "--ruleset", "mine"],
+        "crashed_shots": [301, 305],
+    }
+    manifest.update(fields)
+    with open(tmp_path / "global_report.campaign.json", "w", encoding="utf-8") as f:
+        json.dump(manifest, f)
+    return tmp_path / "global_report.campaign.json"
+
+
 def deliverables(workspace):
     return sorted(path.name for path in workspace.glob("synthesis_*.md"))
 
@@ -249,3 +267,81 @@ def test_uncategorized_system_reaches_both_documents(workspace):
     assert "validate_laser_wavelength" in markdown
     assert "<h2>Other / Uncategorized</h2>" in page
     assert "validate_laser_wavelength" in page
+
+
+def test_campaign_block_appears_in_both_documents(workspace):
+    write_aggregator_default_report(workspace)
+    write_campaign(workspace)
+
+    assert gs.main([]) == 0
+
+    markdown = (workspace / "synthesis_global_report.md").read_text()
+    page = (workspace / "synthesis_global_report.html").read_text()
+
+    assert parse_errors(page) == []
+    for text in ("## Campaign", "57270 to 57275", "| Parallel jobs | 4 |",
+                 "| Timeout per shot | 1200 s |", "--extra-rule-dirs my_rules --ruleset mine",
+                 "2 absent from this report: 301, 305"):
+        assert text in markdown
+    for text in ("<h2>Campaign</h2>", "57270 to 57275", "<dt>Parallel jobs</dt><dd>4</dd>",
+                 "<dd>1200 s</dd>", "--extra-rule-dirs my_rules --ruleset mine",
+                 "2 absent from this report: 301, 305"):
+        assert text in page
+
+
+def test_no_manifest_means_no_campaign_block(workspace):
+    # The three scripts can be run by hand; then there is no manifest and the
+    # synthesis must not invent a campaign, and must read exactly as before.
+    write_aggregator_default_report(workspace)
+
+    assert gs.main([]) == 0
+
+    markdown = (workspace / "synthesis_global_report.md").read_text()
+    page = (workspace / "synthesis_global_report.html").read_text()
+
+    assert "## Campaign" not in markdown
+    assert "<h2>Campaign</h2>" not in page
+
+
+def test_clean_campaign_still_shows_the_crashed_shots(workspace):
+    write_aggregator_default_report(workspace, {"ece (occ 0)": []})
+    write_campaign(workspace)
+
+    assert gs.main([]) == 0
+
+    markdown = (workspace / "synthesis_global_report.md").read_text()
+    page = (workspace / "synthesis_global_report.html").read_text()
+
+    assert "No unsatisfied validation rule found in global_report.json." in markdown
+    assert "2 absent from this report: 301, 305" in markdown
+    assert "2 absent from this report: 301, 305" in page
+    assert parse_errors(page) == []
+
+
+def test_a_corrupt_manifest_is_refused_by_name(workspace, capsys):
+    write_aggregator_default_report(workspace)
+    (workspace / "global_report.campaign.json").write_text("{not valid json", encoding="utf-8")
+
+    assert gs.main([]) == 1
+
+    assert deliverables(workspace) == []
+    assert html_deliverables(workspace) == []
+    assert "global_report.campaign.json is not valid JSON" in capsys.readouterr().err
+
+
+def test_skip_validate_manifest_hides_the_options_that_did_not_run(workspace):
+    write_aggregator_default_report(workspace)
+    write_campaign(workspace, mode="skip-validate", shot_range=None, uri_template=None,
+                   jobs=None, timeout_seconds=None, validator_args=[])
+
+    assert gs.main([]) == 0
+
+    markdown = (workspace / "synthesis_global_report.md").read_text()
+    page = (workspace / "synthesis_global_report.html").read_text()
+
+    assert "skipped; the collected reports were taken as they were" in markdown
+    assert "skipped; the collected reports were taken as they were" in page
+    assert "2 absent from this report: 301, 305" in markdown
+    # The options that were not exercised are not shown as if they had run.
+    assert "| Parallel jobs |" not in markdown
+    assert "<dt>Parallel jobs</dt>" not in page

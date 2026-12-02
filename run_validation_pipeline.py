@@ -8,6 +8,7 @@ name the last one expects. This script passes those along, and stops at the step
 failed instead of letting the next one report on incomplete input.
 """
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -59,10 +60,50 @@ def crashed_shots():
         return [int(match.group(1)) for line in handle for match in CRASHED_SHOT_RE.finditer(line)]
 
 
+def campaign_manifest(args, crashed):
+    """The options that produced the report, and the shots absent from it.
+
+    generate_synthesis.py reads this manifest (written next to the report) to stamp a
+    'Campaign' block in both the Markdown and the HTML, so the report says how it was
+    produced. Under --skip-validate no campaign ran in this invocation, so the options
+    that were not exercised are left out rather than recorded as if they had applied.
+    """
+    manifest = {
+        "generator": "run_validation_pipeline.py",
+        "mode": "skip-validate" if args.skip_validate else "campaign",
+        "crashed_shots": list(crashed),
+    }
+    if not args.skip_validate:
+        manifest.update({
+            "shot_range": ([args.start_shot, args.end_shot]
+                           if (args.start_shot is not None and args.end_shot is not None)
+                           else None),
+            "uri_template": args.uri_template,
+            "jobs": args.jobs if args.jobs is not None else executer.DEFAULT_JOBS,
+            "timeout_seconds": args.timeout if args.timeout is not None
+                               else executer.TIMEOUT_SECONDS,
+            "validator_args": list(args.validator_args),
+        })
+    return manifest
+
+
+def write_campaign_manifest(output_base, manifest):
+    """Writes '<output_base>.campaign.json' so the synthesis step can read it back."""
+    path = f"{output_base}.campaign.json"
+    directory = os.path.dirname(path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(manifest, handle, indent=2)
+        handle.write("\n")
+    return path
+
+
 def report_deliverables(output_base):
     """Lists the files the chain produced, with their size."""
     base = Path(output_base)
     paths = [f"{output_base}.json", f"{output_base}.csv",
+             f"{output_base}.campaign.json",
              str(base.with_name(f"synthesis_{base.name}.md")),
              str(base.with_name(f"synthesis_{base.name}.html"))]
 
@@ -146,6 +187,8 @@ def main(argv=None):
     else:
         print(f"\n=== Step 1 of {len(STEPS)}: validation skipped "
               f"({executer.COLLECTED_DIR} kept as it is)")
+        # The crash log may still list shots absent from the pre-existing reports.
+        crashed = crashed_shots()
 
     # Step 2 refuses an empty campaign up front: the aggregator would otherwise write
     # an empty global report that reads like a clean campaign.
@@ -162,6 +205,12 @@ def main(argv=None):
     code = run_step(2, STEPS[1], [executer.COLLECTED_DIR, "--output", output_base])
     if code:
         return code
+
+    # Provenance for the report: which options ran the campaign and which shots are
+    # absent from it. Written next to the report so the synthesis step can stamp it in
+    # both the Markdown and the HTML; a by-hand run has no manifest, so the block is
+    # simply omitted there.
+    write_campaign_manifest(output_base, campaign_manifest(args, crashed))
 
     # Step 3: synthesis, Markdown and HTML.
     code = run_step(3, STEPS[2], [json_report])

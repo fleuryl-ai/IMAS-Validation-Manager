@@ -10,5 +10,8 @@ collected_txt_reports/
 crashed_validation.txt
 global_report.json
 global_report.csv
+# Provenance the pipeline writes next to the report so the synthesis can show how it
+# was produced; absent when the three scripts are run by hand.
+*.campaign.json
 synthesis_*.md
 synthesis_*.html

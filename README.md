@@ -24,8 +24,9 @@ It writes everything relative to the current directory:
 | `crashed_validation.txt` | one line per shot that timed out or produced no report, so a clean campaign leaves no such file; `--retry-crashed` reads it back |
 | `collected_txt_reports/global_report.json` | every shot aggregated: one entry per IDS system and occurrence, listing the rules that failed |
 | `collected_txt_reports/global_report.csv` | the same detail, one row per violation, for a spreadsheet |
-| `collected_txt_reports/synthesis_global_report.md` | the executive summary as text, for the terminal or a merge review |
-| `collected_txt_reports/synthesis_global_report.html` | that same summary as one self-contained page, for sharing or printing |
+| `collected_txt_reports/global_report.campaign.json` | the options that ran the campaign and the shots absent from it, so the report below says how it was produced |
+| `collected_txt_reports/synthesis_global_report.md` | the executive summary as text, opening with a **Campaign** block (options + crashed shots), for the terminal or a merge review |
+| `collected_txt_reports/synthesis_global_report.html` | that same summary as one self-contained page, opening with the same **Campaign** block, for sharing or printing |
 
 Read the aggregate in the terminal, or open the summary in a browser:
 
@@ -58,7 +59,7 @@ Everything is written relative to the current directory, as when the three scrip
 
 **Failure policy.** The chain stops at the step that fails, naming that step and its exit code, and leaves no partial final report behind. A campaign in which some shots crashed is not a failed step: the run says how many shots are listed in `crashed_validation.txt`, names them, and still aggregates the reports that do exist. A campaign that produced no report at all is refused before aggregation, because an empty global report reads like a clean campaign.
 
-**Output.** At the end the script lists the four deliverables with their sizes: `collected_txt_reports/global_report.json` and `.csv`, and next to them `collected_txt_reports/synthesis_global_report.md` and `.html`.
+**Output.** The chain writes the aggregated report `collected_txt_reports/global_report.json` and `.csv`, a provenance file `collected_txt_reports/global_report.campaign.json` recording the options that ran the campaign and the shots absent from it, and next to them `synthesis_global_report.md` and `.html`; at the end the script lists these deliverables with their sizes. Because the report carries that manifest, both the Markdown and the HTML open with a **Campaign** block: the shot range, URI template, parallel jobs, timeout, the `imas_validator` arguments, and how many shots are absent from the report because their validation crashed — with their numbers. Under `--skip-validate` the block says the campaign was skipped rather than listing options that did not run.
 
 ### 1. `imas_validator_executer.py`
 
@@ -218,6 +219,8 @@ Two documents holding the same content, created next to the input file:
 
 *   `synthesis_<JSON_STEM>.md` — for the terminal, git, or a merge review.
 *   `synthesis_<JSON_STEM>.html` — for sharing or printing: one self-contained file (inline CSS, no script, no external resource, no font download), which opens in any browser and prints without a page breaking inside a table.
+
+If a `<JSON_STEM>.campaign.json` manifest sits next to the input (written by `run_validation_pipeline.py`), both documents open with a **Campaign** block: the options that ran the campaign, and the shots absent from the report because their validation crashed. When that manifest is present but not readable JSON, the script refuses by name and writes neither document; when it is absent — the three scripts run by hand — the block is simply omitted and the documents are exactly as they were.
 
 For `global_report.json`, that is `synthesis_global_report.md` and `synthesis_global_report.html`.
 Rules are listed with the number of shots they impact; the count is broken down per occurrence only when the same rule name appears under several systems or occurrences. The HTML lays those same numbers out as one table per IDS system with one column per occurrence, under a strip counting the affected systems, the rules not satisfied, and the impacted shots; a rule that fails on only some occurrences shows an em dash in the other columns.

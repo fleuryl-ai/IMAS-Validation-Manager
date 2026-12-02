@@ -31,6 +31,9 @@ CATEGORIES_CONFIG = {
 class InvalidReport(ValueError):
     """The JSON file parses, but is not an aggregated validation report."""
 
+class InvalidCampaignManifest(ValueError):
+    """A campaign manifest sits next to the report but cannot be read."""
+
 def parse_category_string(cat_str):
     """Extrait le nom du système et l'occurrence d'une chaîne type 'camera_ir (occ 0)'."""
     cat_str = str(cat_str).strip()
@@ -69,6 +72,32 @@ def read_report(json_path):
 
     validate_report(data, str(input_path))
     return input_path, data
+
+def read_campaign(input_path):
+    """Loads the campaign manifest written next to the report, if any.
+
+    run_validation_pipeline.py writes '<report_stem>.campaign.json' holding the
+    options that ran the campaign and the shots absent from the report. Absent means
+    the report was synthesized by hand (the three scripts run separately), in which
+    case the synthesis carries no 'Campaign' block. Present but unreadable is an
+    inconsistency that is refused by name, like a malformed report, not dropped.
+    """
+    path = input_path.with_name(f"{input_path.stem}.campaign.json")
+    if not path.exists():
+        return None
+
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            manifest = json.load(f)
+    except json.JSONDecodeError as exc:
+        raise InvalidCampaignManifest(f"{path} is not valid JSON: {exc}") from exc
+    except OSError as exc:
+        raise InvalidCampaignManifest(f"cannot read the campaign manifest {path}: {exc}") from exc
+
+    if not isinstance(manifest, dict):
+        raise InvalidCampaignManifest(f"{path} is not a campaign manifest: expected a JSON "
+                                      f"object, found {type(manifest).__name__}")
+    return manifest
 
 def build_summary(data):
     """Groups the report into sections of systems of rules, once for both renderers.
@@ -160,13 +189,73 @@ def build_summary(data):
 def _occ_label(occ_min, occ_max):
     return f"occ {occ_min}" if occ_min == occ_max else f"occ {occ_min} to {occ_max}"
 
-def render_markdown(sections, source_name):
-    """Renders the summary as the Markdown deliverable."""
-    if not sections:
-        return ("# IDS Validation Rules Summary\n\n"
-                f"No unsatisfied validation rule found in {source_name}.\n")
+def _campaign_rows(campaign):
+    """The (label, value) rows shown in both documents, in one shared order.
 
+    A single list drives the Markdown table and the HTML block, which is what keeps
+    the two saying the same thing about how the report was produced. Values that were
+    not exercised (e.g. under --skip-validate) are omitted, not shown as invented
+    defaults.
+    """
+    rows = []
+    if campaign.get("mode") == "skip-validate":
+        rows.append(("Campaign", "skipped; the collected reports were taken as they were"))
+    else:
+        shot_range = campaign.get("shot_range")
+        if shot_range:
+            first, last = shot_range
+            rows.append(("Shots", f"{first} to {last}" if first != last else str(first)))
+        if campaign.get("uri_template"):
+            rows.append(("URI template", campaign["uri_template"]))
+        if campaign.get("jobs") is not None:
+            rows.append(("Parallel jobs", str(campaign["jobs"])))
+        if campaign.get("timeout_seconds") is not None:
+            rows.append(("Timeout per shot", f"{campaign['timeout_seconds']} s"))
+        if campaign.get("validator_args"):
+            rows.append(("Validator arguments", " ".join(str(a) for a in campaign["validator_args"])))
+
+    crashed = campaign.get("crashed_shots") or []
+    if crashed:
+        names = ", ".join(str(shot) for shot in crashed)
+        rows.append(("Crashed shots", f"{len(crashed)} absent from this report: {names}"))
+    else:
+        rows.append(("Crashed shots", "none"))
+    return rows
+
+def _campaign_markdown(campaign):
+    """Renders the 'Campaign' block as the Markdown section shown under the title."""
+    rows = _campaign_rows(campaign)
+    if not rows:
+        return ""
+    lines = ["## Campaign", "", "| Field | Value |", "| --- | --- |"]
+    lines += [f"| {label} | {value} |" for label, value in rows]
+    lines.append("")
+    return "\n".join(lines) + "\n"
+
+def _campaign_html(campaign):
+    """Renders the same 'Campaign' block as the HTML shown under the headline."""
+    rows = _campaign_rows(campaign)
+    if not rows:
+        return ""
+    out = "<div class=\"campaign\">\n<h2>Campaign</h2>\n<dl class=\"facts\">\n"
+    out += "".join(f"<dt>{html.escape(label)}</dt><dd>{html.escape(value)}</dd>\n"
+                   for label, value in rows)
+    return out + "</dl>\n</div>\n"
+
+def render_markdown(sections, source_name, campaign=None):
+    """Renders the summary as the Markdown deliverable.
+
+    `campaign`, when given, is the manifest written next to the report by
+    run_validation_pipeline.py; it becomes a 'Campaign' block under the title so the
+    document says how it was produced. Absent (a by-hand run), the block is omitted.
+    """
     md = "# IDS Validation Rules Summary\n\n"
+    if campaign is not None:
+        md += _campaign_markdown(campaign)
+    if not sections:
+        md += f"No unsatisfied validation rule found in {source_name}.\n"
+        return md
+
     md += ("Here is the summary of unsatisfied validation rules. For each rule, the numbers "
            "in parentheses represent the number of impacted items (shocks) for each "
            "occurrence (`occ`) within the specified range.\n\n")
@@ -198,11 +287,13 @@ def render_markdown(sections, source_name):
 
     return md
 
-def render_html(sections, stats, source_name):
+def render_html(sections, stats, source_name, campaign=None):
     """Renders the summary as a self-contained HTML page (inline CSS, no scripts).
 
     One table per system, one column per occurrence, so the counts can be compared
     across occurrences without the parenthetical notation the Markdown uses.
+    `campaign`, when given, becomes a 'Campaign' block under the headline, in both
+    the normal and the no-violation page, so the report says how it was produced.
     """
     title = "IDS Validation Rules Summary"
     parts = [f"<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n"
@@ -211,6 +302,8 @@ def render_html(sections, stats, source_name):
              f"<title>{html.escape(title)}</title>\n<style>\n{HTML_STYLE}\n</style>\n</head>\n<body>\n"]
 
     parts.append(f"<header>\n<h1>{html.escape(title)}</h1>\n")
+    if campaign is not None:
+        parts.append(_campaign_html(campaign))
     if not sections:
         parts.append(f"<p class=\"lead\">No unsatisfied validation rule found in "
                      f"<code>{html.escape(source_name)}</code>.</p>\n")
@@ -330,10 +423,17 @@ def main(argv=None):
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
+    try:
+        campaign = read_campaign(input_path)
+    except InvalidCampaignManifest as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
     sections, stats = build_summary(data)
-    # Both documents come out of the same summary, so they cannot disagree.
-    markdown_output = render_markdown(sections, input_path.name)
-    html_output = render_html(sections, stats, input_path.name)
+    # Both documents come out of the same summary and the same campaign manifest, so
+    # they cannot disagree about what failed or how the report was produced.
+    markdown_output = render_markdown(sections, input_path.name, campaign)
+    html_output = render_html(sections, stats, input_path.name, campaign)
 
     with open(markdown_path, "w", encoding="utf-8") as f:
         f.write(markdown_output)
