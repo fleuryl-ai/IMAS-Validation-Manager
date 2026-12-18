@@ -99,16 +99,63 @@ def read_campaign(input_path):
                                       f"object, found {type(manifest).__name__}")
     return manifest
 
+def _rule_messages(item):
+    """Error messages attached to a rule, accepting the older 'message' key."""
+    raw = item.get("messages")
+    if raw is None and "message" in item:
+        raw = [item["message"]]
+    if isinstance(raw, str):
+        raw = [raw]
+
+    messages = []
+    for message in raw or []:
+        text = str(message).strip()
+        if text and text not in messages:
+            messages.append(text)
+    return messages
+
+def _rule_examples(item, max_shots=2, max_nodes=2):
+    """At most two example shots, each with at most two example nodes.
+
+    The full node lists stay in the aggregated JSON and CSV reports; the synthesis
+    keeps only enough to point at where to investigate, so its size stays bounded
+    however many shots or nodes a rule impacts.
+    """
+    examples = []
+    for shot in item.get("impacted_shots", []):
+        if len(examples) >= max_shots:
+            break
+        if isinstance(shot, str):
+            identifier, nodes = shot, []
+        elif isinstance(shot, dict):
+            identifier = shot.get("shot")
+            nodes = shot.get("nodes") or []
+        else:
+            continue
+        if identifier is None:
+            continue
+
+        clean_nodes = [str(node) for node in nodes if node not in (None, "")]
+        examples.append({
+            "shot": str(identifier),
+            "nodes": clean_nodes[:max_nodes],
+            "nodes_total": len(clean_nodes),
+        })
+    return examples
+
 def build_summary(data):
     """Groups the report into sections of systems of rules, once for both renderers.
 
     A section is {'header', 'systems'}; a system is {'name', 'occ_min', 'occ_max',
-    'rules'}; a rule is {'rule', 'occs': [(occ, impacted items), ...]} in occurrence
-    order. Systems and rules keep the order in which the report lists them, which is
-    what makes the two documents say the same thing.
+    'rules'}; a rule is {'rule', 'occs': [(occ, impacted items), ...], 'details': ...}
+    in occurrence order. Each occurrence detail carries the full rule path, the
+    messages and the example shots/nodes used by the detail section at the end of
+    both documents. Systems and rules keep the order in which the report lists them,
+    which is what makes the two documents say the same thing.
     """
     rows = []
     shots = set()
+    details = {}
 
     for raw_category, items in data.items():
         system_base, occ = parse_category_string(raw_category)
@@ -130,6 +177,11 @@ def build_summary(data):
                     "rule": rule_name,
                     "value": len(item["impacted_shots"])
                 })
+                details.setdefault((system_base, occ, rule_name), []).append({
+                    "rule": full_rule,
+                    "messages": _rule_messages(item),
+                    "examples": _rule_examples(item),
+                })
 
     if not rows:
         return [], {"systems": 0, "rules": 0, "shots": len(shots)}
@@ -139,10 +191,19 @@ def build_summary(data):
     sections = []
 
     def as_system(display, system_df):
+        system_key = str(display).lower()
         rules = []
         for rule in system_df['rule'].unique():
             rule_df = system_df[system_df['rule'] == rule].sort_values('occ')
-            rules.append({"rule": rule, "occs": list(zip(rule_df['occ'], rule_df['value']))})
+            rule_details = {
+                int(occ): details.get((system_key, int(occ), rule), [])
+                for occ in rule_df['occ']
+            }
+            rules.append({
+                "rule": rule,
+                "occs": list(zip(rule_df['occ'], rule_df['value'])),
+                "details": rule_details,
+            })
         return {
             "name": display,
             "occ_min": int(system_df['occ'].min()),
@@ -242,6 +303,112 @@ def _campaign_html(campaign):
                    for label, value in rows)
     return out + "</dl>\n</div>\n"
 
+def _example_count_label(example):
+    """Readable count of reported nodes next to one example shot."""
+    total = example.get("nodes_total", len(example.get("nodes", [])))
+    shown = len(example.get("nodes", []))
+    noun = "node" if total == 1 else "nodes"
+    if shown < total:
+        return f"{total} {noun} reported, first {shown} shown"
+    return f"{total} {noun} reported"
+
+def _details_markdown(sections):
+    """Renders the per-IDS and per-rule failure details appended to the Markdown."""
+    lines = ["## Failure details", "",
+             "For each IDS and rule below, the error message reported by the rule, up to "
+             "two example shots and, for each shot, up to two example nodes. The full lists "
+             "remain in the aggregated JSON and CSV reports.", ""]
+
+    for section in sections:
+        lines.append(f"### {section['header']}")
+        lines.append("")
+        for system in section["systems"]:
+            occs = sorted({occ for entry in system["rules"]
+                           for occ, _ in entry["occs"]
+                           if entry.get("details", {}).get(occ)})
+            for occ in occs:
+                lines.append(f"#### {system['name']} (occ {occ})")
+                lines.append("")
+                for entry in system["rules"]:
+                    for detail in entry.get("details", {}).get(occ, []):
+                        lines.append(f"* `{entry['rule']}`")
+                        if detail["rule"] != entry["rule"]:
+                            lines.append(f"  * Rule: `{detail['rule']}`")
+                        if detail["messages"]:
+                            for message in detail["messages"]:
+                                lines.append(f"  * Message: {message}")
+                        else:
+                            lines.append("  * Message: none reported by this rule")
+                        for example in detail["examples"]:
+                            lines.append(f"  * Shot {example['shot']} "
+                                         f"({_example_count_label(example)})")
+                            if example["nodes"]:
+                                for node in example["nodes"]:
+                                    lines.append(f"    * `{node}`")
+                            else:
+                                lines.append("    * No node reported for this shot")
+                        if not detail["examples"]:
+                            lines.append("  * No example shot available")
+                        lines.append("")
+
+    return "\n".join(lines) + "\n"
+
+def _details_html(sections):
+    """Renders the same per-IDS and per-rule failure details as HTML."""
+    out = ['<section class="details">\n<h2>Failure details</h2>\n',
+           '<p class="lead">For each IDS and rule below, the error message reported by the '
+           'rule, up to two example shots and, for each shot, up to two example nodes. The '
+           'full lists remain in the aggregated JSON and CSV reports.</p>\n']
+
+    for section in sections:
+        out.append(f'<h3 class="detail-category">{html.escape(section["header"])}</h3>\n')
+        for system in section["systems"]:
+            occs = sorted({occ for entry in system["rules"]
+                           for occ, _ in entry["occs"]
+                           if entry.get("details", {}).get(occ)})
+            for occ in occs:
+                out.append(f'<h4 class="detail-system">{html.escape(system["name"])}'
+                           f'<span class="occ">occ {occ}</span></h4>\n')
+                for entry in system["rules"]:
+                    for detail in entry.get("details", {}).get(occ, []):
+                        out.append('<div class="detail-rule">\n')
+                        out.append(f'<h5><code>{html.escape(entry["rule"])}</code></h5>\n')
+                        if detail["rule"] != entry["rule"]:
+                            out.append(f'<p class="rule-path"><code>'
+                                       f'{html.escape(detail["rule"])}</code></p>\n')
+                        if detail["messages"]:
+                            out.append('<ul class="messages">\n')
+                            for message in detail["messages"]:
+                                out.append(f'<li><span class="label">Message</span> '
+                                           f'{html.escape(message)}</li>\n')
+                            out.append('</ul>\n')
+                        else:
+                            out.append('<p class="empty">No message reported by this rule.</p>\n')
+                        if detail["examples"]:
+                            out.append('<ul class="shot-examples">\n')
+                            for example in detail["examples"]:
+                                out.append(f'<li><strong>Shot '
+                                           f'{html.escape(example["shot"])}</strong> '
+                                           f'<span class="muted">'
+                                           f'({html.escape(_example_count_label(example))})'
+                                           f'</span>\n')
+                                if example["nodes"]:
+                                    out.append('<ul class="node-examples">\n')
+                                    for node in example["nodes"]:
+                                        out.append(f'<li><code>{html.escape(node)}</code></li>\n')
+                                    out.append('</ul>\n')
+                                else:
+                                    out.append('<p class="empty">No node reported for this '
+                                               'shot.</p>\n')
+                                out.append('</li>\n')
+                            out.append('</ul>\n')
+                        else:
+                            out.append('<p class="empty">No example shot available.</p>\n')
+                        out.append('</div>\n')
+
+    out.append('</section>\n')
+    return "".join(out)
+
 def render_markdown(sections, source_name, campaign=None):
     """Renders the summary as the Markdown deliverable.
 
@@ -285,6 +452,7 @@ def render_markdown(sections, source_name, campaign=None):
                     md += (f"  * `{entry['rule']}` "
                            f"({', '.join(f'occ {o}: {v}' for o, v in occs)})\n\n")
 
+    md += _details_markdown(sections)
     return md
 
 def render_html(sections, stats, source_name, campaign=None):
@@ -342,7 +510,9 @@ def render_html(sections, stats, source_name, campaign=None):
             parts.append("</tbody>\n</table>\n")
         parts.append("</section>\n")
 
-    parts.append(f"</main>\n<footer>Generated from <code>{html.escape(source_name)}</code> by "
+    parts.append("</main>\n")
+    parts.append(_details_html(sections))
+    parts.append(f"<footer>Generated from <code>{html.escape(source_name)}</code> by "
                  f"<code>generate_synthesis.py</code>.</footer>\n</body>\n</html>\n")
     return "".join(parts)
 
@@ -376,9 +546,23 @@ tbody th { font-weight: 500; }
 tbody tr:nth-child(even) td { background: #fbfcfd; }
 td { text-align: right; }
 code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .92em; }
+.details { max-width: 60rem; margin: 3rem auto 0; border-top: 2px solid var(--line);
+           padding-top: .5rem; }
+.detail-category { margin-top: 1.75rem; }
+.details h4 { margin: 1.5rem 0 .5rem; font-size: 1rem; }
+.details h4 .occ { float: right; font-weight: 400; font-size: .85rem; color: var(--muted); }
+.detail-rule { margin: .75rem 0 1.25rem; padding-left: .9rem; border-left: 3px solid var(--line); }
+.detail-rule h5 { margin: 0 0 .2rem; font-size: .96rem; }
+.rule-path { margin: 0 0 .4rem; color: var(--muted); font-size: .85rem; }
+.messages, .shot-examples { margin: .25rem 0 .4rem; padding-left: 1.2rem; }
+.node-examples { margin: .2rem 0 .4rem; padding-left: 1.2rem; }
+.messages .label { font-weight: 600; margin-right: .4rem; }
+.shot-examples > li { margin-bottom: .4rem; }
+.muted { color: var(--muted); font-size: .85rem; }
+.empty { margin: .25rem 0; color: var(--muted); font-style: italic; }
 footer { margin-top: 3rem; font-size: .82rem; color: var(--muted); }
-@media print { body { padding: 0; font-size: 11pt; } h2, h3 { break-after: avoid; }
-               table { break-inside: avoid; } .facts { background: #fff; } }
+@media print { body { padding: 0; font-size: 11pt; } h2, h3, h4, h5 { break-after: avoid; }
+               table, .detail-rule { break-inside: avoid; } .facts { background: #fff; } }
 """
 
 def generate_markdown_synthesis(json_path):

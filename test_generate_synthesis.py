@@ -129,11 +129,13 @@ def test_report_without_violations_is_a_written_document(workspace):
     markdown = (workspace / "synthesis_global_report.md").read_text()
     assert markdown.startswith("# IDS Validation Rules Summary")
     assert "No unsatisfied validation rule found in global_report.json." in markdown
+    assert "Failure details" not in markdown
 
     page = (workspace / "synthesis_global_report.html").read_text()
     assert parse_errors(page) == []
     assert "No unsatisfied validation rule found in <code>global_report.json</code>." in page
     assert "<table" not in page
+    assert "Failure details" not in page
 
 
 @pytest.mark.parametrize("wrong_shape, expected_error", [
@@ -327,6 +329,90 @@ def test_a_corrupt_manifest_is_refused_by_name(workspace, capsys):
     assert deliverables(workspace) == []
     assert html_deliverables(workspace) == []
     assert "global_report.campaign.json is not valid JSON" in capsys.readouterr().err
+
+
+DETAIL_REPORT = {
+    "ece (occ 0)": [{
+        "rule": "generic/ece.py:validate_errorbars",
+        "messages": ["error bars must be filled", "second message"],
+        "impacted_shots": [
+            {"shot": "9100", "nodes_count": 3,
+             "nodes": ["channel[0]/first", "channel[0]/second", "channel[0]/third"]},
+            {"shot": "9101", "nodes_count": 1, "nodes": ["channel[1]/only"]},
+            {"shot": "9102", "nodes_count": 1, "nodes": ["channel[2]/hidden"]},
+        ],
+    }],
+}
+
+
+def test_failure_details_show_messages_and_two_examples_at_the_end(workspace):
+    write_aggregator_default_report(workspace, DETAIL_REPORT)
+
+    assert gs.main([]) == 0
+
+    markdown = (workspace / "synthesis_global_report.md").read_text()
+    page = (workspace / "synthesis_global_report.html").read_text()
+
+    assert parse_errors(page) == []
+    # Details come after the summary tables, in both documents.
+    assert page.index("Failure details") > page.index("</table>")
+    assert markdown.index("## Failure details") > markdown.index("validate_errorbars")
+    assert "## Failure details" in markdown and "<h2>Failure details</h2>" in page
+    for document in (markdown, page):
+        assert "generic/ece.py:validate_errorbars" in document
+        assert "error bars must be filled" in document
+        assert "second message" in document
+        assert "9100" in document and "9101" in document
+        assert "9102" not in document
+        assert "channel[0]/first" in document and "channel[0]/second" in document
+        assert "channel[0]/third" not in document
+        assert "channel[1]/only" in document
+    assert "3 nodes reported, first 2 shown" in markdown
+    assert "3 nodes reported, first 2 shown" in page
+    assert "1 node reported" in markdown
+    assert "1 node reported" in page
+
+
+def test_failure_details_handle_legacy_message_and_missing_nodes(workspace):
+    write_aggregator_default_report(workspace, {
+        "ece (occ 0)": [
+            {"rule": "generic/ece.py:legacy_rule", "message": "legacy message",
+             "impacted_shots": [{"shot": "100", "nodes_count": 0, "nodes": []}]},
+            {"rule": "generic/ece.py:silent_rule", "messages": [],
+             "impacted_shots": [{"shot": "101"}]},
+        ],
+    })
+
+    assert gs.main([]) == 0
+
+    markdown = (workspace / "synthesis_global_report.md").read_text()
+    page = (workspace / "synthesis_global_report.html").read_text()
+
+    assert parse_errors(page) == []
+    for document in (markdown, page):
+        assert "legacy message" in document
+        assert "No node reported for this shot" in document
+    assert "none reported by this rule" in markdown
+    assert "No message reported by this rule" in page
+
+
+def test_failure_details_escape_report_content(workspace):
+    write_aggregator_default_report(workspace, {
+        "ece (occ 0)": [{
+            "rule": "generic/ece.py:validate_<b>",
+            "messages": ["<script>alert(1)</script>"],
+            "impacted_shots": [{"shot": "100", "nodes_count": 1,
+                                "nodes": ["a&b<b>"]}],
+        }],
+    })
+
+    assert gs.main([]) == 0
+
+    page = (workspace / "synthesis_global_report.html").read_text()
+    assert parse_errors(page) == []
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page
+    assert "<script>alert(1)</script>" not in page
+    assert "a&amp;b&lt;b&gt;" in page
 
 
 def test_skip_validate_manifest_hides_the_options_that_did_not_run(workspace):

@@ -224,3 +224,5 @@ If a `<JSON_STEM>.campaign.json` manifest sits next to the input (written by `ru
 
 For `global_report.json`, that is `synthesis_global_report.md` and `synthesis_global_report.html`.
 Rules are listed with the number of shots they impact; the count is broken down per occurrence only when the same rule name appears under several systems or occurrences. The HTML lays those same numbers out as one table per IDS system with one column per occurrence, under a strip counting the affected systems, the rules not satisfied, and the impacted shots; a rule that fails on only some occurrences shows an em dash in the other columns.
+
+Both documents then end with a **Failure details** section, ordered by category, IDS occurrence and rule. For each rule it shows the full rule path, the error message reported by the rule (or that none was reported), up to two example shots (two if the rule impacts at least two) and, for each of those shots, up to two example nodes with the total number of reported nodes. The examples are the first ones listed in the aggregated report; the full node lists remain in `global_report.json` and `global_report.csv`.
